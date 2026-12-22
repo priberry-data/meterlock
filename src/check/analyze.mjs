@@ -10,8 +10,8 @@ import { browserKeys } from "./browser-keys.mjs";
 import { IS_AI, LABEL, mayPay, paidCalls } from "./calls.mjs";
 import { AUTHISH, BUDGETISH, BUDGET_KNOWN, LIMITISH, LIMIT_KNOWN, adminOnly, callsIn, denies, envNames, gateIn, limitHop, middlewareItem, saysTooMany, signInHop } from "./guards.mjs";
 import { callersKey, passOn, payloadText, readPayload, requestNames } from "./payload.mjs";
-import { Project } from "./project.mjs";
-import { frameworkGates } from "./frameworks.mjs";
+import { Project, resolveLocal } from "./project.mjs";
+import { frameworkGates, gateCovers } from "./frameworks.mjs";
 import { FILE_ROUTED, MIXED, Reach, segmentStart } from "./reach.mjs";
 import { scan } from "./structure.mjs";
 
@@ -171,8 +171,8 @@ function ask({ project, reach, call, file, way, env }) {
   const nextRuns = mw && /^(Next\.js|Server action)/.test(kind) ? nextCovers(mw, kind, routeOf(entry.file)) : "no";
   const signs = ctxs.map(signInHop);
   if (nextRuns !== "no") signs.push({ v: "unsure", note: `${mw.name} runs before this route; this check can't tell whether it checks sign-in here.` });
-  const gates = env.gates(kind);
-  for (const g of gates) if (denies(g.code) || /^(?:TanStack|Remix)/.test(kind) || /\bsequence\s*\([^)]{0,500}(?:auth|guard|protect)/i.test(g.code)) signs.push({ v: "unsure", note: `${shown(g.name)} runs before this route: it may check sign-in.` });
+  const gates = env.gates(kind, entry.file);
+  for (const g of gates) if (g.mayRefuse) signs.push({ v: "unsure", note: `${shown(g.name)} runs before this route: it may check sign-in.` });
   const signIn = answer(signs, "signIn", AUTHISH, "check sign-in");
   const admin = signIn === "yes" && ctxs.some((c, i) => adminOnly(c.s, c.from, c.to, new Set([...hops[i].names.sure, ...hops[i].names.via])));
   if (admin) notes.push("Only admins get through: a role check stops everyone else.");
@@ -229,16 +229,27 @@ function ask({ project, reach, call, file, way, env }) {
   return { answers: { signIn, rateLimit, tokenCap, openProxy, budget, botCheck }, notes, admin, own };
 }
 
+// Could this turn a request away: it says so itself, a file it uses does, or it names a sign-in helper that wasn't read.
+function mayRefuse(project, g) {
+  if (denies(g.code) || /\bsequence\s*\([^)]{0,500}(?:auth|guard|protect)/i.test(g.code)) return true;
+  for (const [local, v] of project.imports(g.name)) {
+    if (v.target ? denies(project.files.get(v.target)) : /auth|guard|protect|require/i.test(local) && /middleware|handle|guard|protect|require/i.test(local)) return true;
+  }
+  return [...g.code.matchAll(/\bexport\s*\{[^}]{0,500}\}\s*from\s*["']([^"']+)["']/g)].some((m) => { const t = resolveLocal(g.name, m[1], project.files); return !t || denies(project.files.get(t)); });
+}
+
 // ---------- Ranking
+// Workers AI is called through a binding: there is no key, and the bill goes to the Cloudflare account.
+const keyOf = (p) => (p === LABEL["workers-ai"] ? `${p} account` : `${p} key`);
 
 // Rules in order: the first that matches is the finding. yes = the answer is "yes"; unsure counts as no here.
 const RULES = [
-  ["open-proxy-no-limit", "critical", (a) => !a.signIn && !a.rateLimit && !a.budget && a.openProxy, (p) => `An open proxy to your ${p} key with no limit`],
-  ["public-no-limit", "critical", (a) => !a.signIn && !a.rateLimit && !a.budget, (p) => `Anyone can call your ${p} key with no limit`],
-  ["public-no-budget", "high", (a) => !a.signIn && !a.budget, (p) => `Anyone can call your ${p} key; there is a request limit but no spending cap`],
-  ["signed-in-open-proxy", "high", (a) => a.signIn && a.openProxy && !a.rateLimit && !a.budget, (p) => `Any signed-in user can use your ${p} key for anything, with no limit`],
-  ["public-no-rate-limit", "medium", (a) => !a.signIn && !a.rateLimit, (p) => `Anyone can call your ${p} key; there is a spending cap but no request limit`],
-  ["signed-in-no-limit", "medium", (a) => a.signIn && !a.rateLimit && !a.budget, (p) => `Signed-in users can call your ${p} key with no limit`],
+  ["open-proxy-no-limit", "critical", (a) => !a.signIn && !a.rateLimit && !a.budget && a.openProxy, (p) => `An open proxy to your ${keyOf(p)} with no limit`],
+  ["public-no-limit", "critical", (a) => !a.signIn && !a.rateLimit && !a.budget, (p) => `Anyone can call your ${keyOf(p)} with no limit`],
+  ["public-no-budget", "high", (a) => !a.signIn && !a.budget, (p) => `Anyone can call your ${keyOf(p)}; there is a request limit but no spending cap`],
+  ["signed-in-open-proxy", "high", (a) => a.signIn && a.openProxy && !a.rateLimit && !a.budget, (p) => `Any signed-in user can use your ${keyOf(p)} for anything, with no limit`],
+  ["public-no-rate-limit", "medium", (a) => !a.signIn && !a.rateLimit, (p) => `Anyone can call your ${keyOf(p)}; there is a spending cap but no request limit`],
+  ["signed-in-no-limit", "medium", (a) => a.signIn && !a.rateLimit && !a.budget, (p) => `Signed-in users can call your ${keyOf(p)} with no limit`],
   ["no-token-cap", "medium", (a) => a.tokenCap === false, (p) => `Calls to ${p} have no fixed cap on output tokens`],
   ["partial-limit", "low", (a) => !a.rateLimit || !a.budget, (p) => `Calls to ${p} have ${"a"} request limit or a spending cap, not both`],
   ["public-no-bot-check", "low", (a) => !a.signIn && a.botCheck === false, (p) => `Strangers can call ${p} through this with no bot check`],
@@ -250,7 +261,7 @@ export const RULE_IDS = RULES.map(([id, sev]) => ({ id, severity: sev }));
 const SMALL = {
   "callers-own-key": (p) => `Anyone can use this route to call ${p} with their own key`,
   "not-billed": (p) => `Anyone can make this ${p} request; it isn't billed per call`,
-  "admin-no-limit": (p) => `Admins can call your ${p} key with no limit`,
+  "admin-no-limit": (p) => `Admins can call your ${keyOf(p)} with no limit`,
 };
 for (const id of Object.keys(SMALL)) RULE_IDS.push({ id, severity: "low" });
 
@@ -357,7 +368,10 @@ export function analyze(files, opts = {}) {
   const gates = new Map();
   const env = {
     noVerifyJwt,
-    gates: (kind) => { if (!gates.has(kind)) gates.set(kind, frameworkGates(kind, files, project.names)); return gates.get(kind); },
+    gates: (kind, file) => {
+      if (!gates.has(kind)) gates.set(kind, frameworkGates(kind, files, project.names).map((g) => ({ ...g, mayRefuse: mayRefuse(project, g) })));
+      return gates.get(kind).filter((g) => gateCovers(kind, g.name, file, files));
+    },
     nextMiddleware: (file) => middleware.get(appRoot(file) ?? "") ?? middleware.get("") ?? null,
     nestGlobal: () => (nest ??= project.names.filter((n) => !isTestPath(n) && /APP_GUARD|useGlobalGuards|NestFactory/.test(files.get(n))).map((n) => files.get(n)).join("\n")),
   };

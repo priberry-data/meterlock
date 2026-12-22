@@ -30,7 +30,7 @@ It reads the code. It never runs your code and never calls any API. It finds ser
 - Next.js route handlers, API routes and server actions
 - Vercel, Netlify and Cloudflare functions and Workers
 - TanStack Start server functions and server routes
-- Remix and React Router actions and loaders, SvelteKit server routes and form actions, Nuxt server routes
+- Remix 2 and React Router 7 actions and loaders, SvelteKit server routes and form actions, Nuxt server routes
 - Express, Hono, Fastify, NestJS and other Node servers
 
 It starts at the paid call and works back through your own files to the routes that lead to it (up to twelve functions; past that it says "not sure").
@@ -309,7 +309,7 @@ the total budget.
 - **Code it didn't read.** Imported packages, generated code, other repos and import aliases other than `@/`, `~/`, `~~/` and `$lib`.
   Where that code could decide the answer, it says "not sure". When it's the way in that can't be followed, the call is
   in the "no route found" list.
-- **Frameworks it doesn't follow.** tRPC procedures, Firebase functions, and routes set up in a config file rather than by file name.
+- **Frameworks it doesn't follow.** tRPC procedures, Firebase functions, Remix 3 controllers, and routes set up in a config file rather than by file name.
   A paid call in one of these isn't ranked. It's in the "no route found" list.
 - **Pages the server renders.** A paid call made while a page is built (a Next.js server component, for example) runs for
   every visitor. It's in the "no route found" list, not ranked.

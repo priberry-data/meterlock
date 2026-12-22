@@ -171,3 +171,30 @@ test("hostile: long inputs in the new route files finish quickly", () => {
   ]) check({ [name]: text, ...(name.includes("hooks") ? { "src/routes/x/+server.ts": `${pay}export const POST = async () => openai.chat.completions.create({});` } : {}) });
   assert.ok(Date.now() - t < 8000, `${Date.now() - t}ms`);
 });
+
+// ---------- Middleware that has nothing to do with it
+
+const ACTION = `${SDK}export async function action({ request }) { const { messages } = await request.json(); return Response.json(${ASK()}); }\n`;
+const RR = { "react-router.config.ts": `import type { Config } from "@react-router/dev/config";\nexport default {} satisfies Config;\n` };
+const LOG = `async ({ request }, next) => { console.log(request.url); return next(); }`;
+const DENIES = `async ({ request, context }, next) => { if (!context.get(who)) throw new Response("no", { status: 401 }); return next(); }`;
+const at = (r, file) => r.endpoints.find((e) => e.file === file);
+test("React Router: middleware on another route, or that only logs, doesn't hide an open action", () => {
+  openTo(at(check({ ...RR, "app/routes/chat.tsx": ACTION, "app/routes/admin.tsx": `export const middleware = [${DENIES}];\n` }), "app/routes/chat.tsx"));
+  openTo(at(check({ ...RR, "app/routes/chat.tsx": ACTION, "app/root.tsx": `export const middleware = [${LOG}];\n` }), "app/routes/chat.tsx"));
+  for (const above of ["app/root.tsx", "app/routes/_app.tsx"]) assert.equal(at(check({ ...RR, "app/routes/_app.chat.tsx": ACTION, [above]: `export const middleware = [${DENIES}];\n` }), "app/routes/_app.chat.tsx").answers.signIn, "unsure", above);
+  // Imported, and routes placed by a config file.
+  assert.equal(at(check({ ...RR, "app/routes/chat.tsx": ACTION, "app/root.tsx": `import { gate } from "./mw";\nexport const middleware = [gate];\n`, "app/mw.ts": `export const gate = ${DENIES};\n` }), "app/routes/chat.tsx").answers.signIn, "unsure");
+  assert.equal(at(check({ ...RR, "app/routes.ts": `import { layout, route } from "@react-router/dev/routes";\nexport default [layout("./shell.tsx", [route("chat", "./chat.tsx")])];\n`, "app/chat.tsx": ACTION, "app/shell.tsx": `export const middleware = [${DENIES}];\n` }), "app/chat.tsx").answers.signIn, "unsure");
+});
+test("TanStack: app-wide middleware that refuses nobody doesn't hide an open route", () => {
+  const route = `import { createFileRoute } from "@tanstack/react-router";\n${SDK}export const Route = createFileRoute("/api/chat")({ server: { handlers: { POST: async ({ request }) => { const { messages } = await request.json(); return Response.json(${ASK()}); } } } });\n`;
+  const start = (body) => `import { createMiddleware, createStart } from "@tanstack/react-start";\nconst m = createMiddleware().server(async ({ next, request }) => { ${body} return next(); });\nexport const startInstance = createStart(() => ({ requestMiddleware: [m] }));\n`;
+  openTo(one(check({ "src/routes/api/chat.ts": route, "src/start.ts": start("console.log(request.url);") })));
+  assert.equal(one(check({ "src/routes/api/chat.ts": route, "src/start.ts": start(`if (!(await who(request))) throw new Response("no", { status: 401 });`) })).answers.signIn, "unsure");
+  assert.equal(one(check({ "src/routes/api/chat.ts": route, "src/start.ts": `import { authMiddleware } from "@acme/auth";\nexport const startInstance = createStart(() => ({ requestMiddleware: [authMiddleware] }));\n` })).answers.signIn, "unsure");
+});
+test("Workers AI has no key, so the finding doesn't speak of one", () => {
+  const r = check({ "src/index.ts": `export default { async fetch(request, env) { const { messages } = await request.json(); return Response.json(await env.AI.run("@cf/meta/llama", { messages })); } };\n` });
+  assert.match(r.findings[0].title, /your Cloudflare Workers AI account/);
+});

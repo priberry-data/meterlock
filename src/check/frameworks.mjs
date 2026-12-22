@@ -103,6 +103,17 @@ export function frameworkGates(kind, files, names) {
   return [];
 }
 
+/** Does this gate run before the route in `file`? In Remix and React Router only the root and the routes above it do. */
+export function gateCovers(kind, gate, file, files) {
+  if (kind !== REMIX || gate === file || /(?:^|\/)app\/root\.[jt]sx?$/.test(gate)) return true;
+  const app = /^(.*?(?:^|\/)app\/)/.exec(file)?.[1] ?? "";
+  // Routes nested by a config file: which one is above which isn't followed.
+  const config = files.get(`${app}routes.ts`) ?? files.get(`${app}routes.js`) ?? "";
+  if (/\b(?:layout|route|prefix)\s*\(/.test(config)) return gate.startsWith(app);
+  const id = (n) => n.replace(/\.[jt]sx?$/, "").replace(/\/(?:route|index)$/, "");
+  return file.startsWith(`${id(gate)}.`) || file.startsWith(`${id(gate)}/`);
+}
+
 /** Names Nuxt makes available everywhere under server/ without an import: name -> file in server/utils. */
 export function nuxtUtils(files, names) {
   const out = new Map(); // "app folder" -> Map(name -> { target, imported })

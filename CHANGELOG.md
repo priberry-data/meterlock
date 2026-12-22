@@ -2,7 +2,7 @@
 
 ## 0.1.1 (23 December 2026)
 
-- **Four more frameworks.** Open AI routes in TanStack Start, Remix and React Router, SvelteKit and Nuxt are now found and
+- **Four more frameworks.** Open AI routes in TanStack Start, Remix 2 and React Router 7, SvelteKit and Nuxt are now found and
   ranked. Before, they were only listed as "no route found", or not mentioned at all in a `.tsx` file.
 - **Two more ways to pay.** TanStack AI (`chat()` and the rest) and Cloudflare Workers AI (`env.AI.run()`).
 - **A paid call in a page the server renders is listed.** Before, nothing was said about it.
