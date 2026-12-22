@@ -25,8 +25,8 @@ const PROVIDERS = [
 ];
 export const LABEL = Object.fromEntries(PROVIDERS.map(([id, label]) => [id, label]));
 export const IS_AI = Object.fromEntries(PROVIDERS.map(([id, , ai]) => [id, ai]));
-Object.assign(LABEL, { ai: "AI provider", google: "Gemini", vertex: "Vertex AI", amazon: "Amazon Bedrock", azure: "Azure OpenAI" });
-Object.assign(IS_AI, { ai: true, google: true, vertex: true, amazon: true, azure: true });
+Object.assign(LABEL, { ai: "AI provider", google: "Gemini", vertex: "Vertex AI", amazon: "Amazon Bedrock", azure: "Azure OpenAI", "workers-ai": "Cloudflare Workers AI" });
+Object.assign(IS_AI, { ai: true, google: true, vertex: true, amazon: true, azure: true, "workers-ai": true });
 
 // Requests a provider doesn't bill per call: lists, account pages, agent settings, asking whether a job is done. Only
 // addresses written out in full and known to be free are here; anything else on the same host counts as billed.
@@ -73,9 +73,16 @@ const AI_SDK_IMPORT = /from\s+["'](?:npm:|https:\/\/esm\.sh\/)?ai(?:@[^"']*)?["'
 const AI_SDK_PACKAGE = /^(?:npm:|https:\/\/esm\.sh\/)?@ai-sdk\/([\w-]+)/;
 const AI_SDK_IDS = { openai: "openai", anthropic: "anthropic", google: "gemini", "google-vertex": "vertex", mistral: "mistral", groq: "groq", xai: "xai", deepseek: "deepseek", "amazon-bedrock": "amazon", azure: "azure", cohere: "cohere", fireworks: "fireworks", togetherai: "together", perplexity: "perplexity", gateway: "vercel-gateway", elevenlabs: "elevenlabs", replicate: "replicate" };
 
+// TanStack AI: the same, with the provider in the adapter. Only when the function comes from that package.
+const TANSTACK_AI = /^(?:npm:)?@tanstack\/ai(?:@[^"']*)?$/, TANSTACK_AI_PACKAGE = /^(?:npm:)?@tanstack\/ai-([a-z]+)/;
+const TANSTACK_AI_CALL = /^(?:chat|summarize|rerank|generate(?:Image|Video|Speech|Audio|Transcription|Text|Object)?)$/;
+const TANSTACK_AI_IDS = { openai: "openai", anthropic: "anthropic", gemini: "gemini", grok: "xai", groq: "groq", openrouter: "openrouter", mistral: "mistral", bedrock: "amazon", elevenlabs: "elevenlabs", cloudflare: "workers-ai" };
+// Cloudflare Workers AI: env.AI.run("@cf/...").
+const WORKERS_AI_CALL = /(?<![\w$])env\s*\??\.\s*AI\s*\.\s*run\s*\(/g;
+
 const ANY_URL = new RegExp(PROVIDERS.map(([, , , re]) => re.source).join("|"));
 /** A quick look at the raw text: could this file make a paid call, or hold a client or an address another file uses? */
-export const mayPay = (text) => ANY_URL.test(text) || /@ai-sdk\/|["'](?:npm:|https:\/\/esm\.sh\/)?ai(?:@[^"']*)?["']|\bnew\s+(?:OpenAI|AzureOpenAI|Anthropic|GoogleGen|Groq|Mistral|Together|Replicate|Cohere|OpenRouter)|\btwilio\b/i.test(text);
+export const mayPay = (text) => ANY_URL.test(text) || /@ai-sdk\/|["'](?:npm:|https:\/\/esm\.sh\/)?ai(?:@[^"']*)?["']|\bnew\s+(?:OpenAI|AzureOpenAI|Anthropic|GoogleGen|Groq|Mistral|Together|Replicate|Cohere|OpenRouter)|\btwilio\b|["'](?:npm:)?@tanstack\/ai["']|\benv\s*\??\.\s*AI\b/i.test(text);
 
 const HTTP = /^(?:(?:globalThis|window|self|undici|axios|http|https|superagent|needle|ky|got|\$http)\.)?(?:\$?fetch|\$fetch|ofetch|axios|ky|got|needle|request|get|post|put|patch|stream)$/;
 const isHttp = (callee) => {
@@ -318,6 +325,25 @@ function aiSdkProvider(project, file, open) {
   return all.length === 1 ? all[0] : "ai";
 }
 
+/** The provider behind the adapter a TanStack AI call is given. */
+function adapterOf(project, file, open) {
+  const s = project.s(file), imports = project.imports(file);
+  const idOf = (name) => { const v = imports.get(name), m = v && TANSTACK_AI_PACKAGE.exec(v.spec); return m ? TANSTACK_AI_IDS[m[1]] ?? null : null; };
+  const inText = (a, b, depth) => {
+    for (const m of s.bare.slice(a, Math.min(b, a + 600)).matchAll(/(?<![\w$.])[A-Za-z_$][\w$]*/g)) {
+      const d = idOf(m[0]) ? null : s.declOf(m[0], a)?.init;
+      const id = idOf(m[0]) ?? (d && depth < 3 && d[0] !== a ? inText(...d, depth + 1) : null);
+      if (id) return id;
+    }
+    return null;
+  };
+  const m = /(?<![\w$.])adapter\s*(:)?/.exec(s.bare.slice(open, s.match[open] > 0 ? s.match[open] : open + 2000));
+  const at = m ? open + m.index + (m[1] ? m[0].length : 0) : -1;
+  const id = at < 0 ? null : inText(at, m[1] ? s.exprEnd(at) : at + "adapter".length, 0);
+  const all = [...new Set([...imports.keys()].map(idOf).filter(Boolean))];
+  return id ?? (all.length === 1 ? all[0] : "ai");
+}
+
 /** Paid calls in one file: [{ provider, index, open, how, billed, tied, client }], in order. */
 export function paidCalls(project, file) {
   const s = project.s(file);
@@ -372,5 +398,13 @@ export function paidCalls(project, file) {
     if (s.wordEndingAt(s.prev(m.index - 1)) === "function") continue;
     add({ provider: aiSdkProvider(project, file, open), index: m.index, open, how: "ai-sdk" });
   }
+  for (const [local, v] of project.imports(file)) {
+    if (!TANSTACK_AI.test(v.spec) || !TANSTACK_AI_CALL.test(v.imported)) continue;
+    for (const m of bare.matchAll(new RegExp(String.raw`(?<![\w$.])${esc(local)}\s*\(`, "g"))) {
+      const open = m.index + m[0].length - 1;
+      if (s.wordEndingAt(s.prev(m.index - 1)) !== "function") add({ provider: adapterOf(project, file, open), index: m.index, open, how: "ai-sdk" });
+    }
+  }
+  for (const m of bare.matchAll(WORKERS_AI_CALL)) add({ provider: "workers-ai", index: m.index, open: m.index + m[0].length - 1, how: "binding" });
   return (s._paid = calls.sort((a, b) => a.index - b.index));
 }

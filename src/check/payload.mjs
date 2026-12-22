@@ -1,11 +1,12 @@
 // What the caller controls in a paid call: the model, the output length, the prompt, or the key it is billed to.
+import { TAN_FN } from "./frameworks.mjs";
 import { esc } from "./project.mjs";
 import { envNames, stoppers } from "./guards.mjs";
 
 const TOKEN_FIELD = /\b(max_tokens|maxTokens|max_completion_tokens|maxCompletionTokens|max_output_tokens|maxOutputTokens|max_new_tokens)\s*:\s*([^,}\n]+)/g;
 const TOKEN_SHORT = /[{,]\s*(max_tokens|maxTokens|maxOutputTokens)\s*(?=[,}])/g;
 const PROMPT_FIELD = /(?<![\w$.])(messages|prompt|input|contents|content|text|parts)\s*(?:(?=:\s*([^\n]{1,400}))|(?=\s*[,}\n]))/g;
-const FIXED_SYSTEM = /(?<![\w$.])(?:role\s*:\s*["'`](?:system|developer)["'`]\s*,\s*content\s*:|system\s*:|systemInstruction\s*:|instructions\s*:|systemPrompt\s*:)\s*([^\n]{1,400})/g;
+const FIXED_SYSTEM = /(?<![\w$.])(?:role\s*:\s*["'`](?:system|developer)["'`]\s*,\s*content\s*:|system\s*:|systemInstruction\s*:|instructions\s*:|systemPrompts?\s*:)\s*([^\n]{1,400})/g;
 
 // Methods that hand back the caller's own words.
 const SAME = String.raw`(?:\s*\??\.\s*(?:trim|slice|substring|toString|toLowerCase|toUpperCase|at)\s*\([^()]{0,60}\)|\s*\??\.\s*[\w$]+(?!\s*\()|\s*\[[^\]]{0,60}\])*`;
@@ -26,7 +27,7 @@ export function requestNames(s, at, kind, f) {
   let top = f ?? s.fnAt(at);
   while (top?.parent) top = top.parent;
   const inScope = (i) => !top || (top.start <= i && i < top.end) || !s.fnAt(i);
-  const SRC = /^\(?\s*(?:await\s+)?(?:\(\s*await\s+)?(?:([\w$]+)((?:\s*\.\s*[\w$]+)*)(?:\s*\.\s*clone\s*\(\s*\))?\s*\.\s*(?:json|formData|text)\s*\(\s*\)|(?:req|request|ctx\.request|event)\s*\.\s*(?:body|query|params)\b|readBody\s*\(|JSON\.parse\s*\(\s*(?:await\s+)?([\w$]+)[\w$.]*(?:\s*\.\s*text\s*\(\s*\)|\.body\b)?\s*(?:\|\|[^)]*|\?\?[^)]*)?\))/;
+  const SRC = /^\(?\s*(?:await\s+)?(?:\(\s*await\s+)?(?:([\w$]+)((?:\s*\.\s*[\w$]+)*)(?:\s*\.\s*clone\s*\(\s*\))?\s*\.\s*(?:json|formData|text)\s*\(\s*\)|(?:req|request|ctx\.request|event)\s*\.\s*(?:body|query|params)\b|read(?:Validated)?Body\s*(?:<[^>]*>)?\s*\(|readFormData\s*\(|get(?:Validated)?Query\s*\(|JSON\.parse\s*\(\s*(?:await\s+)?([\w$]+)[\w$.]*(?:\s*\.\s*text\s*\(\s*\)|\.body\b)?\s*(?:\|\|[^)]*|\?\?[^)]*)?\))/;
   const GET = /^(?:String\s*\(\s*)?[\w$.\s]*(?:searchParams|formData|\bdata|\bform)\s*\.\s*get\s*\(/;
   const list = s.decls.filter((d) => d.init && inScope(d.start));
   for (const d of list) {
@@ -40,6 +41,13 @@ export function requestNames(s, at, kind, f) {
     } else if (GET.test(text)) for (const n of d.names) names.add(n);
   }
   if (kind === "Server action" && f) for (const p of s.params(f)) for (const n of paramNames(p)) names.add(n);
+  // createServerFn().handler(({ data }) => ...): data is what the caller sent, context isn't.
+  if (kind === TAN_FN && f) {
+    const p = s.params(f)[0] ?? "";
+    const m = /^\{(?:[\s\S]*,)?\s*data\s*(?::\s*(\{[^}]*\}|[\w$]+))?/.exec(p);
+    if (m) for (const n of m[1] ? paramNames(m[1]) : ["data"]) names.add(n);
+    else if (/^[\w$]+/.test(p)) for (const n of paramNames(p)) names.add(n);
+  }
   // NestJS: @Body() dto.
   if (f) for (const p of s.params(f)) if (/@(?:Body|Query|Param)\s*\(/.test(p)) for (const n of paramNames(p.replace(/@\w+\s*\([^)]*\)/g, ""))) names.add(n);
   return spread(s, names, list);
@@ -162,7 +170,7 @@ export function readPayload(s, call, names, text) {
   for (const m of text.matchAll(TOKEN_FIELD)) { any = true; if (isTainted(m[2], names)) free = true; }
   for (const m of text.matchAll(TOKEN_SHORT)) { any = true; if (names.has(m[1])) free = true; }
   const spreads = [...text.matchAll(/\.\.\.\s*\(?\s*([\w$.]+)/g)].some((m) => isTainted(m[1], names));
-  const allowList = /\.(?:includes|has)\s*\(\s*(?:[\w$]+\.)*model\b|\bALLOWED_MODELS\b|\bz\.enum\s*\(/.test(s.code);
+  const allowList = /\.(?:includes|has)\s*\(\s*(?:[\w$]+\.)*model\b|\bALLOWED_MODELS\b|\b[A-Z_]*MODELS\s*\.\s*(?:some|includes|has|find)\s*\(|\bz\.enum\s*\(/.test(s.code);
   let model = false;
   for (const m of text.matchAll(/(?<![\w$.])model\s*:\s*([^,}\n]+)/g)) if (isTainted(m[1], names)) model = true;
   if (/(?<![\w$.])model\s*[,}\n]/.test(text) && names.has("model")) model = true;

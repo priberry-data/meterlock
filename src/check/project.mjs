@@ -1,4 +1,5 @@
 // The project as a whole: each file's shape (read once, when needed), what it imports and exports, and who imports it.
+import { nuxtUtils } from "./frameworks.mjs";
 import { Structure } from "./structure.mjs";
 
 export const esc = (s) => s.replace(/[$.*+?^${}()|[\]\\]/g, "\\$&");
@@ -20,7 +21,8 @@ export function resolveLocal(from, spec, files) {
   const bases = [];
   if (spec.startsWith(".")) bases.push(posixJoin(dir.join("/"), spec));
   else {
-    const m = /^(?:[@~]\/|#)(.*)$/.exec(spec);
+    // $lib is SvelteKit's name for src/lib, and ~~/ is Nuxt's for the root.
+    const m = /^(?:[@~]\/|~~\/|#)(.*)$/.exec(spec) ?? /^\$(lib(?:\/.*)?)$/.exec(spec);
     if (!m) return null;
     const base = posixJoin("", m[1]);
     bases.push(base, `src/${base}`);
@@ -89,9 +91,24 @@ export class Project {
     if (!this.importCache.has(name)) {
       const m = importsOf(this.s(name));
       for (const v of m.values()) v.target = resolveLocal(name, v.spec, this.files);
+      for (const [n, v] of this.#auto(name)) if (!m.has(n)) m.set(n, { spec: v.target, imported: v.imported, target: v.target });
       this.importCache.set(name, m);
     }
     return this.importCache.get(name);
+  }
+
+  // Names a Nuxt server file uses from server/utils without importing them.
+  #auto(name) {
+    const all = this.#once("nuxt utils", () => nuxtUtils(this.files, this.names));
+    const app = all.size ? /^(.*?)server\//.exec(name)?.[1] : undefined;
+    const map = app === undefined ? null : all.get(app);
+    if (!map) return [];
+    return this.#once(`auto\n${name}`, () => {
+      const { bare } = this.s(name);
+      const used = new Set([...bare.matchAll(/(?<![\w$.])([A-Za-z_$][\w$]*)(?=\s*[(.])/g)].map((m) => m[1]));
+      const own = (n) => new RegExp(String.raw`\b(?:function\s*\*?|const|let|var|class)\s+${esc(n)}(?![\w$])`).test(bare);
+      return [...map].filter(([n, v]) => v.target !== name && used.has(n) && !own(n));
+    });
   }
 
   // target file -> the files that import it, from a quick read of every import line.
@@ -106,6 +123,7 @@ export class Project {
         if (!rev.has(t)) rev.set(t, new Set());
         rev.get(t).add(n);
       }
+      for (const [, v] of this.#auto(n)) { if (!rev.has(v.target)) rev.set(v.target, new Set()); rev.get(v.target).add(n); }
     }
     return rev;
   }

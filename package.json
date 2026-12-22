@@ -1,6 +1,6 @@
 {
   "name": "meterlock",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "description": "Find the places where strangers can run up your AI bill, and a small limiter to stop them.",
   "license": "Apache-2.0",

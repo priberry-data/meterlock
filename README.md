@@ -19,7 +19,7 @@ Meterlock has two parts:
 ## The check
 
 ```sh
-npx github:priberry-data/meterlock#v0.1.0 check path/to/your-app
+npx github:priberry-data/meterlock#v0.1.1 check path/to/your-app
 ```
 
 This runs it straight from this repository and needs Git. From a copy of the repository, use `node bin/meterlock.mjs check path/to/your-app`.
@@ -29,6 +29,8 @@ It reads the code. It never runs your code and never calls any API. It finds ser
 - Supabase edge functions
 - Next.js route handlers, API routes and server actions
 - Vercel, Netlify and Cloudflare functions and Workers
+- TanStack Start server functions and server routes
+- Remix and React Router actions and loaders, SvelteKit server routes and form actions, Nuxt server routes
 - Express, Hono, Fastify, NestJS and other Node servers
 
 It starts at the paid call and works back through your own files to the routes that lead to it (up to twelve functions; past that it says "not sure").
@@ -79,7 +81,7 @@ Two lists come after the findings. They never change the exit code, not even wit
 Each finding comes with a fix prompt to paste into your coding agent. Here is the output for the Lovable-style fixture:
 
 ```text
-Meterlock 0.1.0: 1 paid API call found in 3 files (fixtures/lovable-edge)
+Meterlock 0.1.1: 1 paid API call found in 3 files (fixtures/lovable-edge)
 
 CRITICAL  An OpenAI key is written into code that ships to the browser
           src/lib/assistant.ts:5
@@ -304,12 +306,13 @@ the total budget.
 
 ## What it can't see
 
-- **Code it didn't read.** Imported packages, generated code, other repos and import aliases other than `@/` and `~/`.
+- **Code it didn't read.** Imported packages, generated code, other repos and import aliases other than `@/`, `~/`, `~~/` and `$lib`.
   Where that code could decide the answer, it says "not sure". When it's the way in that can't be followed, the call is
   in the "no route found" list.
-- **Frameworks it doesn't follow.** tRPC procedures, TanStack server functions, Firebase functions, and Nuxt, SvelteKit
-  and Remix routes. A paid call in one of these isn't ranked. Most are in the "no route found" list, but a call in a
-  `.tsx` route file such as Remix's isn't listed at all.
+- **Frameworks it doesn't follow.** tRPC procedures, Firebase functions, and routes set up in a config file rather than by file name.
+  A paid call in one of these isn't ranked. It's in the "no route found" list.
+- **Pages the server renders.** A paid call made while a page is built (a Next.js server component, for example) runs for
+  every visitor. It's in the "no route found" list, not ranked.
 - **Functions picked from a table at run time.** For example `PROVIDERS[name].generate()`. The paid call is in the
   "no route found" list, not ranked.
 - **Functions only your own queue or timer calls.** A queue worker at a public address, or a helper only a Worker's

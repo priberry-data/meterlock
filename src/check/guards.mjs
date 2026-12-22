@@ -5,8 +5,8 @@
 import { esc } from "./project.mjs";
 
 // Sign-in checks from libraries Meterlock knows. A check counts only if a failed check stops the request.
-const AUTH_KNOWN = /\.auth\.getUser\s*\(|\.auth\.getClaims\s*\(|\bgetServerSession\s*\(|\bgetKindeServerSession\s*\(|\bawait\s+auth\s*\(\s*\)|\bcurrentUser\s*\(|\bgetAuth\s*\(|\.verifyIdToken\s*\(|\bjwtVerify\s*\(|\bjwt\.verify\s*\(|\bvalidateRequest\s*\(|\bvalidateSession(?:Token)?\s*\(|\bauth\.api\.getSession\s*\(|\.isAuthenticated\s*\(\s*\)|\bgetUser\s*\(\s*(?:token|jwt|accessToken)\b/g;
-export const AUTH_THROWS = /\bauth\s*\(\s*\)\s*\.protect\s*\(|\bauth\.protect\s*\(|\bpassport\.authenticate\s*\(|\bwithApiAuthRequired\s*\(|\brequireAuth\s*\(\s*\)\s*(?:,|$)/;
+const AUTH_KNOWN = /\.auth\.getUser\s*\(|\.auth\.getClaims\s*\(|\bgetServerSession\s*\(|\bserverSupabaseUser\s*\(|\bgetUserSession\s*\(|\bgetKindeServerSession\s*\(|\bawait\s+auth\s*\(\s*\)|\bcurrentUser\s*\(|\bgetAuth\s*\(|\.verifyIdToken\s*\(|\bjwtVerify\s*\(|\bjwt\.verify\s*\(|\bvalidateRequest\s*\(|\bvalidateSession(?:Token)?\s*\(|\bauth\.api\.getSession\s*\(|\.isAuthenticated\s*\(\s*\)|\bgetUser\s*\(\s*(?:token|jwt|accessToken)\b/g;
+export const AUTH_THROWS = /\bauth\s*\(\s*\)\s*\.protect\s*\(|\bauth\.protect\s*\(|\bpassport\.authenticate\s*\(|\bwithApiAuthRequired\s*\(|\brequireUserSession\s*\(|\brequireAuth\s*\(\s*\)\s*(?:,|$)/;
 export const AUTHISH = /auth|user|session|sign|login|logged|guard|protect|require|verify|token|jwt|clerk|member|account|permission|identity/i;
 
 // A limit used in the handler, or a limiter made at the top of the file and used in the handler.
@@ -16,7 +16,8 @@ const LIMIT_USE = /\.limit\s*\(|\.consume\s*\(|\.protect\s*\(/;
 export const LIMIT_PACKAGE = /^(?:npm:)?(?:express-rate-limit|express-slow-down|@fastify\/rate-limit|fastify-rate-limit|hono-rate-limiter|rate-limiter-flexible|koa-ratelimit)/;
 // Meterlock's own middleware: imported, and guard.begin() called in the handler.
 export const METERLOCK = /["'](?:npm:)?meterlock(?:@[^"']*)?["']|\bcreateGuard\s*\(/;
-export const LIMITISH = /rate|limit|throttl|quota|cooldown/i;
+// "rate" only as a word of its own in the name: generateText and moderate aren't limits.
+export const LIMITISH = /(?<![A-Za-z])rate(?![a-z])|(?<![A-Za-z])RATE(?![A-Z])|Rate(?![a-z])|[Ll]imit|LIMIT|[Tt]hrottl|THROTTL|[Qq]uota|QUOTA|[Cc]ool_?[Dd]own|COOL_?DOWN/;
 
 export const BUDGET_KNOWN = /\bif\s*\([^)]{0,300}\b(?:credits?|budget|quota|balance|spend(?:ing)?|usage|tokens_?used|daily_?limit|remaining|allowance)\w*\b[^)]{0,300}(?:<=?|>=?)[^)]{0,300}\)|\brpc\s*\(\s*["'`]\w*(?:credit|budget|quota|spend|usage)\w*["'`]|\.from\s*\(\s*["'`]\w*(?:credit|budget|quota|usage)\w*["'`]\s*\)[\s\S]{0,200}?\.(?:update|upsert)\s*\(/i;
 export const BUDGETISH = /credit|budget|quota|spend|usage|balance|allowance/i;
@@ -86,9 +87,14 @@ function failsOn(s, range, names, pos) {
   return "maybe";
 }
 
+const STOPS = /(?<![\w$.])(?:return|throw)(?![\w$])|(?<![\w$.])(?:redirect|notFound|unauthorized|forbidden)\s*\(/;
+// SvelteKit's error(401) throws by itself.
+const STOPS_SVELTE = new RegExp(String.raw`${STOPS.source}|(?<![\w$.])error\s*\(\s*[45]\d\d`);
+const STOP = (s) => (/["']@sveltejs\/kit["']/.test(s.code) ? STOPS_SVELTE : STOPS);
+
 /** Does this block end the request every time it runs? "throw", "return" or null. */
 function stops(s, [a, b]) {
-  for (const m of found(/(?<![\w$.])(?:return|throw)(?![\w$])|(?<![\w$.])(?:redirect|notFound|unauthorized|forbidden)\s*\(/, s.bare, a, Math.min(b, a + 6000))) {
+  for (const m of found(STOP(s), s.bare, a, Math.min(b, a + 6000))) {
     const f = s.fnAt(m.index);
     if (f && f.start >= a && f.end <= b + 1) continue;
     // Inside a nested branch, it only sometimes stops.
@@ -273,6 +279,7 @@ export function limitsOn(s, from, to) {
   }
   return null;
 }
+export const denies = (text) => DENY.test(text);
 export const saysTooMany = (text) => TOO_MANY.test(text) && /\b(?:return|throw|status|json|send)\b/.test(text);
 export const saysDenied = (text) => DENY.test(text) || new RegExp(AUTH_KNOWN.source).test(text) || AUTH_THROWS.test(text);
 
@@ -372,6 +379,8 @@ export function signInHop(ctx) {
   const c = ends("stop") ?? ends("maybe") ?? named ?? handed ?? fromAuth;
   if (c) return { v: "unsure", note: `${c.name}() comes from ${ctx.shown(spec(c).spec)}, which this check didn't read: it may check sign-in.` };
   if (deniesOn(s, from, to, (n) => imports.has(n) || s.functions.some((f) => f.name === n))) return { v: "unsure", note: "The request can be refused with a 401 or 403 (or sent to sign-in) after something is looked up: that may be a sign-in check." };
+  // if (!locals.user) error(401): something that ran before the handler put the user there.
+  if (ctx.framework && stoppers(s, from, to).some((st) => DENY.test(st.body) && /\b(?:locals|context|ctx)\b/.test(roots(s, s.code.slice(...st.if.cond), st.if.start).join("\n")))) return { v: "unsure", note: "The request is refused when a value set before this handler is missing: that may be a sign-in check." };
   return { v: "no" };
 }
 

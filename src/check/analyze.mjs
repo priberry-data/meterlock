@@ -8,10 +8,11 @@
 // only reported clear when every answer is a plain yes found in the files it read.
 import { browserKeys } from "./browser-keys.mjs";
 import { IS_AI, LABEL, mayPay, paidCalls } from "./calls.mjs";
-import { AUTHISH, BUDGETISH, BUDGET_KNOWN, LIMITISH, LIMIT_KNOWN, adminOnly, callsIn, gateIn, limitHop, middlewareItem, signInHop } from "./guards.mjs";
+import { AUTHISH, BUDGETISH, BUDGET_KNOWN, LIMITISH, LIMIT_KNOWN, adminOnly, callsIn, denies, envNames, gateIn, limitHop, middlewareItem, saysTooMany, signInHop } from "./guards.mjs";
 import { callersKey, passOn, payloadText, readPayload, requestNames } from "./payload.mjs";
 import { Project } from "./project.mjs";
-import { FILE_ROUTED, Reach, segmentStart } from "./reach.mjs";
+import { frameworkGates } from "./frameworks.mjs";
+import { FILE_ROUTED, MIXED, Reach, segmentStart } from "./reach.mjs";
 import { scan } from "./structure.mjs";
 
 export const SEVERITIES = ["critical", "high", "medium", "low"];
@@ -71,7 +72,7 @@ const OLD_DIR = /(^|\/)(?:[\w-]*[_-])?(?:archived?|backups?|old|deprecated|obsol
 const OLD_FILE = /(?:[-_.](?:backup|bak|old|deprecated|copy)\d*)\.[\w.]+$/i;
 function isOldCopy(name, kind) {
   if (kind && FILE_ROUTED.test(kind)) {
-    const root = /^(.*?)(?:supabase\/functions|netlify\/(?:edge-)?functions|(?:src\/)?(?:app|pages)|functions|api)\//.exec(name)?.[1] ?? "";
+    const root = /^(.*?)(?:supabase\/functions|netlify\/(?:edge-)?functions|(?:src\/)?(?:app|pages)|src\/routes|server\/(?:api|routes)|functions|api)\//.exec(name)?.[1] ?? "";
     return OLD_DIR.test(root);
   }
   return OLD_DIR.test(name) || OLD_FILE.test(name);
@@ -109,6 +110,8 @@ const routeOf = (name) => `/${name.replace(/^(?:.*?\/)?(?:app|pages)\//, "").rep
 // ---------- The questions, for one way in
 
 const MAX_CALLS = 300;
+const PUBLIC_NAME = /PUBLIC|^(?:VITE|REACT_APP)_|^(?:NODE_ENV|PORT|MODE|DEV|PROD)$/;
+const FRAMEWORK = /^(?:TanStack|Remix|SvelteKit|Nuxt)/;
 const WORST = { no: 0, unsure: 1, yes: 2 };
 /** Several places mount this router: what they agree on, or "unsure". */
 function agree(list) {
@@ -123,7 +126,7 @@ function ask({ project, reach, call, file, way, env }) {
   const notes = [];
   const last = project.s(file);
   const hops = way.hops;
-  const ctxs = hops.map((h) => ({ s: project.s(h.file), file: h.file, from: h.from, to: h.to, imports: project.imports(h.file), project, shown }));
+  const ctxs = hops.map((h) => ({ s: project.s(h.file), file: h.file, from: h.from, to: h.to, imports: project.imports(h.file), project, shown, framework: FRAMEWORK.test(kind) }));
 
   // Values from the request, carried from hop to hop. sure: read from the request in that function. via: passed in.
   let crossed = false, passedAny = false;
@@ -168,6 +171,8 @@ function ask({ project, reach, call, file, way, env }) {
   const nextRuns = mw && /^(Next\.js|Server action)/.test(kind) ? nextCovers(mw, kind, routeOf(entry.file)) : "no";
   const signs = ctxs.map(signInHop);
   if (nextRuns !== "no") signs.push({ v: "unsure", note: `${mw.name} runs before this route; this check can't tell whether it checks sign-in here.` });
+  const gates = env.gates(kind);
+  for (const g of gates) if (denies(g.code) || /^(?:TanStack|Remix)/.test(kind) || /\bsequence\s*\([^)]{0,500}(?:auth|guard|protect)/i.test(g.code)) signs.push({ v: "unsure", note: `${shown(g.name)} runs before this route: it may check sign-in.` });
   const signIn = answer(signs, "signIn", AUTHISH, "check sign-in");
   const admin = signIn === "yes" && ctxs.some((c, i) => adminOnly(c.s, c.from, c.to, new Set([...hops[i].names.sure, ...hops[i].names.via])));
   if (admin) notes.push("Only admins get through: a role check stops everyone else.");
@@ -178,7 +183,7 @@ function ask({ project, reach, call, file, way, env }) {
   }
 
   // 2. Per-user or per-IP limit, and 5. spending cap
-  const fromNext = (re, label) => (nextRuns !== "no" && re.test(mw.code) ? [{ v: "unsure", note: `${mw.name} may ${label} for this route.` }] : []);
+  const fromNext = (re, label) => (nextRuns !== "no" && re.test(mw.code) ? [{ v: "unsure", note: `${mw.name} may ${label} for this route.` }] : gates.filter((g) => re.test(g.code) || (re === LIMIT_KNOWN && saysTooMany(g.code))).map((g) => ({ v: "unsure", note: `${shown(g.name)} may ${label} for this route.` })));
   const rateLimit = answer([...ctxs.map((c) => limitHop(c, "limit")), ...fromNext(LIMIT_KNOWN, "limit requests")], "rateLimit", LIMITISH, "limit requests");
   const budget = answer([...ctxs.map((c) => limitHop(c, "budget")), ...fromNext(BUDGET_KNOWN, "check a spending cap")], "budget", BUDGETISH, "check a spending cap");
 
@@ -284,6 +289,11 @@ const PLATFORM_HINT = {
   "Cloudflare Worker": "a Cloudflare Worker. Use platform: \"cloudflare\" with durableObjectStore",
   "Cloudflare Pages function": "a Cloudflare Pages function. Use platform: \"cloudflare\" with durableObjectStore",
   "Express route": "an Express route. Use guard.express() after express.json({ limit: \"32kb\" }), platform: \"node\", and upstashStore or supabaseStore",
+  "TanStack server function": "a TanStack Start server function. Call guard.begin() at the top of the handler with the signed-in user's id, using upstashStore or supabaseStore (durableObjectStore on Cloudflare)",
+  "TanStack server route": "a TanStack Start server route. Use upstashStore or supabaseStore, or platform: \"cloudflare\" with durableObjectStore if it runs on Cloudflare",
+  "Remix or React Router route": "a Remix or React Router action or loader. Use platform: \"vercel\" if it runs on Vercel (otherwise \"node\"), with upstashStore or supabaseStore",
+  "SvelteKit route": "a SvelteKit server route. Use platform: \"vercel\" if it runs on Vercel (otherwise \"node\"), with upstashStore or supabaseStore",
+  "Nuxt server route": "a Nuxt server route. Use platform: \"vercel\" if it runs on Vercel (otherwise \"node\"), with upstashStore or supabaseStore",
   "Server route": "a Node server route. Use platform: \"node\" with upstashStore or supabaseStore",
 };
 
@@ -344,12 +354,22 @@ export function analyze(files, opts = {}) {
     }
   }
   let nest = null;
+  const gates = new Map();
   const env = {
     noVerifyJwt,
+    gates: (kind) => { if (!gates.has(kind)) gates.set(kind, frameworkGates(kind, files, project.names)); return gates.get(kind); },
     nextMiddleware: (file) => middleware.get(appRoot(file) ?? "") ?? middleware.get("") ?? null,
     nestGlobal: () => (nest ??= project.names.filter((n) => !isTestPath(n) && /APP_GUARD|useGlobalGuards|NestFactory/.test(files.get(n))).map((n) => files.get(n)).join("\n")),
   };
   const hasSupabase = names.some((n) => /^supabase\//.test(n));
+
+  // A page file with no route in it: its paid calls run in the browser, unless they use a key only a server has.
+  const inBrowser = (n, call) => {
+    if (!clientFile(n) || (reach.kindOf(n) && !MIXED.has(reach.kindOf(n)))) return false;
+    const s = project.s(n);
+    if (/^[ \t]*["']use client["']/m.test(s.code)) return true;
+    return call.how === "sdk" ? /dangerouslyAllowBrowser/.test(s.code) || !envNames(s.code).some((x) => !PUBLIC_NAME.test(x)) : !envNames(s.code).some((x) => !PUBLIC_NAME.test(x));
+  };
 
   // Every paid call, and every way a request gets to it.
   const groups = new Map();
@@ -369,13 +389,13 @@ export function analyze(files, opts = {}) {
       const kind = reach.kindOf(n);
       const job = s.fnAt(call.index);
       const scheduled = kind === "Cloudflare Worker" && job?.name === "scheduled" && !job.parent;
-      if (!ways.length && kind && !scheduled) {
+      if (!ways.length && kind && !scheduled && !MIXED.has(kind)) {
         // No function leads here that this check can follow: answer over the code above the call, as it is written.
         const from = segmentStart(s.bare, call.index);
         ways = [{ entry: { file: n, fn: null, reg: null, wrappers: [], kind, from }, hops: [{ file: n, fn: null, from, to: call.index }] }];
-      } else if (!ways.length && !complete && !kind) ways = looseWays(project, reach, browserOnly, n, call.index);
-      if (!ways.length && call.tied && call.billed && !scheduled && !browserOnly(n) && !isTestPath(n) && !cut && isOldCopy(n, kind)) oldCopies.add(n);
-      else if (!ways.length && call.tied && call.billed && !scheduled && !browserOnly(n) && !isTestPath(n) && !cut) unconnected.push({ file: n, line: lineAt(n, call.index), provider: call.provider, providerLabel: LABEL[call.provider] ?? call.provider });
+      } else if (!ways.length && !complete && (!kind || MIXED.has(kind))) ways = looseWays(project, reach, browserOnly, n, call.index);
+      if (!ways.length && call.tied && call.billed && !scheduled && !inBrowser(n, call) && !isTestPath(n) && !cut && isOldCopy(n, kind)) oldCopies.add(n);
+      else if (!ways.length && call.tied && call.billed && !scheduled && !inBrowser(n, call) && !isTestPath(n) && !cut) unconnected.push({ file: n, line: lineAt(n, call.index), provider: call.provider, providerLabel: LABEL[call.provider] ?? call.provider });
       // The search stopped at one of its bounds: a way in may be left, so the call itself is reported as "not sure".
       if (cut && !isTestPath(n)) {
         const from = job?.start ?? 0;

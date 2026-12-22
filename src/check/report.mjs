@@ -2,7 +2,7 @@
 // the same bytes (no times, no absolute paths, sorted by code point).
 import { QUESTIONS, RULE_IDS, SEVERITIES, shown } from "./analyze.mjs";
 
-export const VERSION = "0.1.0";
+export const VERSION = "0.1.1";
 const RULE_TEXT = {
   "open-proxy-no-limit": "A public endpoint passes caller-chosen requests to a paid AI API with no limit",
   "public-no-limit": "A public endpoint calls a paid API with no request limit and no spending cap",

@@ -1,6 +1,7 @@
 // How a request gets to a paid call: from the call back through the functions that lead to it, across files, to a
 // route. Each way in is a list of hops, outermost first; the code of each hop that runs before the next one is where a
 // sign-in check or a limit can be.
+import { REMIX, SVELTE, TAN_FN, TAN_ROUTE, frameworkCall, frameworkExport, frameworkKind, svelteAction, usesRemix } from "./frameworks.mjs";
 import { esc } from "./project.mjs";
 
 // Bounds on the search, far past real code. A search that stops at one says so (cut), and the answer is "not sure".
@@ -20,7 +21,9 @@ export function serverKind(name, code) {
   return null;
 }
 /** The kinds whose file path is the address: they are live wherever a word like "archive" sits below the app folder. */
-export const FILE_ROUTED = /^(Supabase|Next\.js|Netlify|Vercel|Cloudflare Pages)/;
+export const FILE_ROUTED = /^(Supabase|Next\.js|Netlify|Vercel|Cloudflare Pages|Remix|SvelteKit|Nuxt|TanStack server route)/;
+/** Files that can hold a page's browser code next to the route: only what a handler leads to counts. */
+export const MIXED = new Set([TAN_FN, TAN_ROUTE, REMIX]);
 
 const VERB = /^(?:get|post|put|patch|delete|all|options|head|route|use|on)$/;
 const ROUTERISH = /^(?:app|router|r|server|api|fastify|hono|instance|[\w$]*(?:Router|Routes|App|Server|Api))$/;
@@ -47,7 +50,7 @@ export class Reach {
 
   kindOf(file) {
     const s = this.p.s(file);
-    return (s._kind ??= { k: serverKind(file, s.code) }).k;
+    return (s._kind ??= { k: serverKind(file, s.code) ?? frameworkKind(file, s.code, () => (this._remix ??= usesRemix(this.p.files, this.p.names))) }).k;
   }
 
   /** Is the ( at open a route being set up, or a server being started? { recv, method, path } or null. */
@@ -94,7 +97,7 @@ export class Reach {
   #entryOf(file, s, f) {
     if (this.isClient(file)) return null;
     const reg = this.#registeredAround(file, f.start);
-    if (reg) return { file, fn: f, reg, wrappers: reg.wrappers, kind: this.#regKind(file) };
+    if (reg) return { file, fn: f, reg, wrappers: reg.wrappers, kind: this.#regKind(file, reg) };
     const kind = this.kindOf(file);
     const wrappers = f.wrapped ? this.#wrappersAround(s, f.start) : [];
     if (kind && this.isExportedHandler(file, s, f, kind)) return { file, fn: f, reg: null, wrappers, kind };
@@ -104,7 +107,8 @@ export class Reach {
     }
     return null;
   }
-  #regKind(file) {
+  #regKind(file, reg) {
+    if (reg?.kind) return reg.kind;
     const k = this.kindOf(file);
     if (k) return k;
     return /\bfastify\b|\bhono\b/i.test(this.p.files.get(file)) ? "Server route" : "Express route";
@@ -113,11 +117,14 @@ export class Reach {
   // Up through asyncHandler( ... ) and { handler: ... } to app.post( ... ).
   #registeredAround(file, i) {
     const s = this.p.s(file);
-    const wrappers = [];
+    const wrappers = [], path = [];
     let at = i;
     for (const o of s.around(i)) {
       if (s.bare[o] === "{" && s.blockKind(o) !== "") return null;
+      path.push(o);
       if (s.bare[o] !== "(") { at = o; continue; }
+      const fw = frameworkCall(s, file, o, i, path);
+      if (fw) return { recv: null, method: "serve", path: null, open: o, at: i, handlerAt: at, kind: fw.kind, gates: fw.gates, wrappers: wrappers.filter((w) => w !== "createHandlers") };
       const reg = this.registration(file, o);
       if (reg) return { ...reg, handlerAt: at, wrappers };
       const callee = s.callee(o);
@@ -139,6 +146,7 @@ export class Reach {
   }
 
   isExportedHandler(file, s, f, kind) {
+    if (kind === SVELTE && (f.how === "method" || f.how === "prop")) return /\+page\.server\./.test(file) && svelteAction(s, f);
     if (f.parent && f.how !== "method" && f.how !== "prop") return kind === "Server action" && /^\{\s*["']use server["']/.test(s.code.slice(f.bodyStart, f.bodyStart + 60));
     const inDefaultObject = () => {
       for (const o of s.around(f.start)) {
@@ -157,6 +165,7 @@ export class Reach {
     if (kind === "Vercel function" || kind === "Netlify function") return names.some((n) => n === "default" || n === "handler" || HTTP_METHODS.test(n));
     if (kind === "Cloudflare Pages function") return names.some((n) => /^onRequest/.test(n));
     if (kind === "Server action") return names.length > 0;
+    if (frameworkExport(kind, file, names)) return true;
     return false;
   }
 
@@ -227,7 +236,7 @@ export class Reach {
       if (site.open < 0) {
         // Handed over by name: router.post("/x", chat), or export default withAuth(handler).
         const reg = !this.isClient(site.file) && this.#registeredAround(site.file, site.index);
-        if (reg) { this.count++; out.push({ entry: { file: site.file, fn: f, fnFile: file, reg, wrappers: reg.wrappers, kind: this.#regKind(site.file), at: site.index }, hops: [hop] }); continue; }
+        if (reg) { this.count++; out.push({ entry: { file: site.file, fn: f, fnFile: file, reg, wrappers: reg.wrappers, kind: this.#regKind(site.file, reg), at: site.index }, hops: [hop] }); continue; }
         if (!t.fnAt(site.index)) {
           const kind = !this.isClient(site.file) && this.kindOf(site.file);
           const stmt = t.bare.slice(Math.max(0, t.bare.lastIndexOf("\n", site.index), t.bare.lastIndexOf(";", site.index)), site.index);
@@ -252,6 +261,7 @@ export class Reach {
   #routedName(kind, n) {
     if (kind === "Next.js route handler") return HTTP_METHODS.test(n);
     if (kind === "Cloudflare Pages function") return /^onRequest/.test(n);
+    if (kind === REMIX || kind === SVELTE) return n === "action" || n === "loader" || n === "load" || HTTP_METHODS.test(n);
     return n === "default" || n === "handler" || HTTP_METHODS.test(n);
   }
 
@@ -353,7 +363,7 @@ export class Reach {
    */
   chains(entry) {
     const { reg, file } = entry;
-    if (!reg || reg.method === "serve") return { chains: [[]], mounted: true };
+    if (!reg || reg.method === "serve") return { chains: [(reg?.gates ?? []).map((range) => ({ file, range, sure: true }))], mounted: true };
     const s = this.p.s(file);
     const own = this.#argItems(file, reg.open, reg.handlerAt ?? s.match[reg.open]);
     const { chains, mounted } = this.#above(file, reg.recv, reg.at, reg.path, 0, new Set());
