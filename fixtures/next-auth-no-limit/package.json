@@ -1,0 +1,1 @@
+{ "name": "next-auth-no-limit", "private": true, "dependencies": { "next": "15.0.0", "next-auth": "4.24.0", "@anthropic-ai/sdk": "0.30.0" } }

@@ -1,0 +1,49 @@
+# Tests on Linux, Mac and Windows. Meterlock has no dependencies, so there is no install step and no lockfile.
+# Every action is pinned to a full commit hash; no pull_request_target; no event text inside run:; no caches;
+# least-privilege permissions.
+name: Meterlock CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  test:
+    name: Test (${{ matrix.os }}, Node ${{ matrix.node }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-15-intel, windows-latest]
+        node: ["20", "22", "24"]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ matrix.node }}
+          package-manager-cache: false
+      - name: No runtime dependencies
+        run: node -e 'const p=require("./package.json"); if (p.dependencies || p.optionalDependencies || p.peerDependencies) { console.error("Meterlock must have no dependencies"); process.exit(1); }'
+      - name: Tests
+        run: node scripts/test.mjs
+      - name: The CLI runs on every fixture (exit 0 or 1, never a crash)
+        run: |
+          for d in fixtures/*/; do
+            set +e
+            node bin/meterlock.mjs check "$d" --no-prompts > /dev/null
+            code=$?
+            set -e
+            if [ "$code" -gt 1 ]; then echo "meterlock crashed on $d (exit $code)"; exit 1; fi
+          done

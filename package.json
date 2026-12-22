@@ -1,0 +1,19 @@
+{
+  "name": "meterlock",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Find the places where strangers can run up your AI bill, and a small limiter to stop them.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "engines": { "node": ">=20" },
+  "types": "./src/middleware/index.d.mts",
+  "bin": { "meterlock": "bin/meterlock.mjs" },
+  "exports": {
+    ".": { "types": "./src/middleware/index.d.mts", "default": "./src/middleware/index.mjs" },
+    "./check": "./src/check/analyze.mjs"
+  },
+  "files": ["bin", "src", "migrations", "README.md", "THREAT-MODEL.md"],
+  "scripts": {
+    "test": "node scripts/test.mjs"
+  }
+}

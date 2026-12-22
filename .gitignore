@@ -1,0 +1,9 @@
+# Never commit secrets, installs or tool state (.wrangler/ can hold your location and network name)
+.env
+.env.*
+*.pem
+*.key
+node_modules/
+.wrangler/
+.DS_Store
+*.tgz
