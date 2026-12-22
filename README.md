@@ -19,8 +19,10 @@ Meterlock has two parts:
 ## The check
 
 ```sh
-node bin/meterlock.mjs check path/to/your-app
+npx github:priberry-data/meterlock#v0.1.0 check path/to/your-app
 ```
+
+This runs it straight from this repository and needs Git. From a copy of the repository, use `node bin/meterlock.mjs check path/to/your-app`.
 
 It reads the code. It never runs your code and never calls any API. It finds server code that calls a paid API:
 
