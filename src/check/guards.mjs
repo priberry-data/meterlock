@@ -332,6 +332,30 @@ function authFunction(s, f) {
   return (f._auth = out);
 }
 
+// A helper's own call to something that reads who is asking: requireUserId(), authenticateStaff(), getCurrentUser().
+const ASKS_WHO = /auth(?!or(?!i[sz]))|(?:require|ensure|assert|verify|check|validate)\w*(?:user|session|sign_?in|signed|log_?in|member|admin|account|staff)|^(?:get|fetch|read|load)?(?:current|server|signed_?in)*_?(?:user(?:_?id)?|session)$/i;
+const NOT_WHO = /env|config|secret|api_?key|header|captcha|turnstile/i;
+/**
+ * A helper in the same file that may check sign-in in a way this check can't settle: it calls an imported sign-in
+ * check, or refuses with a 401 or 403 itself. Only ever a reason to say "not sure", never a yes.
+ */
+function mayAskWho(s, f, imports, depth = 0) {
+  const end = f.end - 1;
+  for (const c of callsIn(s, f.bodyStart, end)) {
+    if (c.ns && !imports.has(c.ns)) continue;
+    if (imports.has(c.ns ?? c.name)) { if (ASKS_WHO.test(c.name) && !NOT_WHO.test(c.name)) return "calls"; continue; }
+    const g = depth < 2 && s.functions.find((x) => x.name === c.name && x.how !== "arg" && x !== f);
+    if (g && (authFunction(s, g) || mayAskWho(s, g, imports, depth + 1) === "calls")) return "calls";
+  }
+  for (const st of stoppers(s, f.start, end)) {
+    const cond = s.code.slice(...st.if.cond);
+    // Passing on a provider's own 401, or a key the server is missing, says nothing about the caller.
+    if (/\b(?:status|statusCode)\b|(?<!\d)4\d\d(?!\d)|\.ok\b/.test(cond) || NOT_WHO.test(cond)) continue;
+    if (DENY.test(st.body)) return "refuses";
+  }
+  return null;
+}
+
 /**
  * Sign-in in one hop. ctx: { s, file, from, to, imports, kind, project }. Returns { v, note, at }.
  */
@@ -355,7 +379,11 @@ export function signInHop(ctx) {
     const f = s.functions.find((x) => x.name === c.name && x.how !== "arg");
     if (!f || (f.start <= to && to < f.end)) continue;
     const a = authFunction(s, f);
-    if (!a) continue;
+    if (!a) {
+      const how = mayAskWho(s, f, imports);
+      if (how === "calls" || (how === "refuses" && actedOn(s, c.index, to, from, true) !== "none")) maybe(`${c.name}() may check sign-in; this check can't tell whether it always stops the request.`);
+      continue;
+    }
     if (a === "throws" && c.run === "yes" && !swallowed(s, c.index, to)) return { v: "yes" };
     if (a === "returns" && actedOn(s, c.index, to, from, true) === "stop") return { v: "yes" };
     maybe(`${c.name}() reads sign-in, but nothing seen stops the request when it fails.`);
@@ -384,6 +412,7 @@ export function signInHop(ctx) {
   return { v: "no" };
 }
 
+const COUNTS = /\bDate\s*\.\s*now\b|\brpc\b|\bcount|\bincr|\bused\b|\bhits\b|\bwindow(?!\s*\.)|\bremaining\b/i;
 /** A request limit ("limit") or a spending cap ("budget") in one hop. */
 export function limitHop(ctx, what) {
   const { s, file, from, to, imports, project } = ctx;
@@ -433,6 +462,8 @@ export function limitHop(ctx, what) {
       if (c.run === "yes" && ((throws && !swallowed(s, c.index, to)) || actedOn(s, c.index, to, from, true) === "stop")) return { v: "yes" };
       maybe(`${c.name}() may ${label}, but nothing seen stops the request.`);
     } else if (!budget && saysTooMany(body)) maybe(`${c.name}() may ${label}.`);
+    // acquireQuota(): counts something in a way this check can't follow, and its answer can end the request.
+    else if (!budget && ish.test(c.name) && COUNTS.test(s.bare.slice(f.bodyStart, f.end)) && actedOn(s, c.index, to, from, true) !== "none") maybe(`${c.name}() may ${label}; this check can't tell how well it holds.`);
   }
   const hand = limitsOn(s, from, to);
   if (hand && (!budget || hand === "count")) maybe(budget ? "The request is refused after something is counted: that may be a spending cap." : "The request can be refused with a hand-written limit; this check can't tell how well it holds.");

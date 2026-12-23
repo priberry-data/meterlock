@@ -10,8 +10,8 @@ import { browserKeys } from "./browser-keys.mjs";
 import { IS_AI, LABEL, mayPay, paidCalls } from "./calls.mjs";
 import { AUTHISH, BUDGETISH, BUDGET_KNOWN, LIMITISH, LIMIT_KNOWN, adminOnly, callsIn, denies, envNames, gateIn, limitHop, middlewareItem, saysTooMany, signInHop } from "./guards.mjs";
 import { callersKey, passOn, payloadText, readPayload, requestNames } from "./payload.mjs";
-import { Project, resolveLocal } from "./project.mjs";
-import { frameworkGates, gateCovers } from "./frameworks.mjs";
+import { Project, esc, resolveLocal } from "./project.mjs";
+import { TAN_FN, frameworkGates, gateCovers } from "./frameworks.mjs";
 import { FILE_ROUTED, MIXED, Reach, segmentStart } from "./reach.mjs";
 import { scan } from "./structure.mjs";
 
@@ -76,6 +76,14 @@ function isOldCopy(name, kind) {
     return OLD_DIR.test(root);
   }
   return OLD_DIR.test(name) || OLD_FILE.test(name);
+}
+
+// An example or a documentation site kept next to the app: examples/chat/src/..., docs/src/... Only what comes before
+// the app's own folders counts, so a route called /docs or /example is as live as any other.
+function sideFolder(name, kind) {
+  if (/^(?:Supabase|Netlify)/.test(kind ?? "")) return null;
+  const root = /^(.*?)(?:^|\/)(?:src|app|pages|server|api|functions|routes|lib)\//.exec(name)?.[1] ?? "";
+  return /(?:^|\/)(examples?|docs)(?:\/|$)/i.exec(root)?.[1] ?? null;
 }
 
 // Next.js middleware.ts (proxy.ts from Next.js 16): does it run for this route? "yes", "maybe" or "no".
@@ -375,6 +383,16 @@ export function analyze(files, opts = {}) {
     nextMiddleware: (file) => middleware.get(appRoot(file) ?? "") ?? middleware.get("") ?? null,
     nestGlobal: () => (nest ??= project.names.filter((n) => !isTestPath(n) && /APP_GUARD|useGlobalGuards|NestFactory/.test(files.get(n))).map((n) => files.get(n)).join("\n")),
   };
+  // TanStack only puts a server function online when the app uses it. Any mention of its name anywhere counts as use.
+  const unused = (e) => {
+    const s = project.s(e.file), at = e.fn?.start ?? e.at;
+    const d = at === undefined ? null : s.decls.find((x) => x.init && x.init[0] <= at && at < x.init[1] && !s.fnAt(x.start));
+    if (!d || d.names.length !== 1 || !project.exportedAs(e.file, d.names[0]).length) return false;
+    if (project.exportedAs(e.file, d.names[0]).some((n) => n !== d.names[0])) return false;
+    const re = new RegExp(String.raw`(?<![\w$])${esc(d.names[0])}(?![\w$])`);
+    const own = s.code.slice(0, d.start) + s.code.slice(d.init[1]);
+    return !re.test(own) && !project.names.some((n) => n !== e.file && !isTestPath(n) && files.get(n).includes(d.names[0]) && re.test(project.s(n).code));
+  };
   const hasSupabase = names.some((n) => /^supabase\//.test(n));
 
   // A page file with no route in it: its paid calls run in the browser, unless they use a key only a server has.
@@ -429,6 +447,9 @@ export function analyze(files, opts = {}) {
         if (!call.tied) doubts.push("The provider's address is in this file, but this check couldn't tie it to a request.");
         if (hasSupabase && e.kind === "Server route" && /\bDeno\.serve\s*\(/.test(project.s(e.file).bare) && !/(^|\/)supabase\/functions\/[^/]+\/index\.\w+$/.test(e.file)) doubts.push("Supabase only puts supabase/functions/<name>/index.ts online, so this file may not run anywhere.");
         if (own === "unsure") doubts.push(null);
+        const spare = sideFolder(e.file, e.kind);
+        if (spare) doubts.push(`This file is in the project's ${spare} folder, so it may not be part of the app you put online.`);
+        if (e.kind === TAN_FN && unused(e)) doubts.push("Nothing in the files read uses this server function, so it may not be online.");
         notes.push(...doubts.filter(Boolean));
         const j = own === "yes" ? small("callers-own-key") : !call.billed ? (answers.signIn === "yes" ? null : small("not-billed", answers.signIn === "no")) : judge(answers);
         let rule = j?.rule ?? null, sure = !!j?.sure && !doubts.length;

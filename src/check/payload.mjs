@@ -222,10 +222,16 @@ const KEY_IN_REQUEST = [
   /["'`]?(?:authorization)["'`]?\s*:\s*([\w$.]+)\s*[,}\n]/gi,
 ];
 
+// A schema or a validator that can supply a key of its own.
+const FILLS_IN = /\.\s*(?:default|prefault|catch|transform|overwrite|pipe|extend|merge|and)\s*\(|\bpreprocess\b|\benv\b|\.\.\.|\|\||\?\?/;
 /** Does this value come only from the caller? path: the hops, so a parameter can be followed back to what was passed. */
 function fromCaller(project, path, k, expr, at, depth = 0) {
   const hop = path[k];
   const s = project.s(hop.file);
+  // encodeURIComponent(key) is still the key, and key || "" is the caller's key or none at all.
+  expr = expr.replace(/\bencodeURIComponent\s*\(\s*([\w$.?]+(?:\.trim\s*\(\s*\))?)\s*\)/g, "$1").replace(/(?:\|\||\?\?)\s*(?:""|''|``|null(?![\w$])|undefined(?![\w$]))\s*;?\s*$/, "");
+  // Body.safeParse(json) is still what the caller sent, when the schema is in this file and can't put a value in itself.
+  expr = expr.replace(/^\s*(?:await\s+)?([\w$]+)\s*\.\s*(?:safeParse|parse)(?:Async)?\s*\(\s*([\w$.]+)\s*\)\s*;?\s*$/, (all, schema, value) => { const d = s.declOf(schema, at); return d?.init && !FILLS_IN.test(s.code.slice(...d.init)) ? value : all; });
   if (depth > 8 || envNames(expr).length || /\bimport\.meta\b|\bprocess\b|\bDeno\b/.test(expr)) return false;
   if (/^\s*(?:await\s+)?(?:req|request|c\.req|ctx\.request)\s*\.\s*(?:headers\b|header\s*\(|body\b|query\b)/.test(expr)) return !/\|\||\?\?|\?[^.]/.test(expr);
   if (/["'`]/.test(expr.replace(/\.(?:replace|split|get|trim|header)\s*\([^)]*\)/g, ""))) return false;
@@ -237,13 +243,19 @@ function fromCaller(project, path, k, expr, at, depth = 0) {
       const d = s.declOf(n, at);
       if (d?.defaults.has(n)) return false; // { apiKey = OUR_KEY } = body
       for (const [a, b] of s.assignments(n)) if (!fromCaller(project, path, k, s.code.slice(a, b), a, depth + 1)) return false;
-      if (d?.init) return !envNames(s.code.slice(...d.init)).length && !/\|\||\?\?/.test(s.bare.slice(...d.init));
+      if (d?.init) return !envNames(s.code.slice(...d.init)).length && (!/\|\||\?\?/.test(s.bare.slice(...d.init)) || eitherIsCallers(project, path, k, s, d, depth));
       return k === 0 || passed(project, path, k, n, depth);
     }
     const d = s.declOf(n, at);
     if (d?.init) return !d.defaults.has(n) && !s.assignments(n).some(([a, b]) => !fromCaller(project, path, k, s.code.slice(a, b), a, depth + 1)) && fromCaller(project, path, k, s.code.slice(...d.init), d.start, depth + 1);
     return k > 0 && passed(project, path, k, n, depth);
   });
+}
+// const key = apiKey || geminiKey || "": every side is a plain name that comes from the caller.
+function eitherIsCallers(project, path, k, s, d, depth) {
+  const text = s.code.slice(...d.init).trim().replace(/;$/, "").replace(/(?:\|\||\?\?)\s*(?:""|''|``|null|undefined)$/, "");
+  const parts = text.split(/\|\||\?\?/).map((x) => x.trim());
+  return parts.every((x) => /^[\w$]+(?:\??\.[\w$]+)*$/.test(x) && fromCaller(project, path, k, x, d.start, depth + 1));
 }
 // The parameter n of hop k: what the hop before passed for it.
 function passed(project, path, k, n, depth) {
@@ -285,6 +297,15 @@ export function callersKey(project, path, call, text) {
     sdk = true;
   }
   if (!exprs.length || !exprs.every((e) => fromCaller(project, path, k, e, call.index))) return "no";
+  // createServerFn().validator((d) => ({ ...d, key: d.key || OUR_KEY })): what the handler gets isn't what was sent.
+  const first = path[0].fn && project.s(path[0].file);
+  if (first && /\bcreateServerFn\b/.test(first.bare)) {
+    const from = first.bare.lastIndexOf("createServerFn", path[0].fn.start);
+    const chain = from < 0 ? "" : first.code.slice(from, path[0].fn.start);
+    const named = /\.\s*(?:inputValidator|validator)\s*\(\s*([\w$]+)\s*\)/.exec(chain)?.[1];
+    const d = named ? first.declOf(named, from) : null;
+    if ((named && !d?.init) || /\benv\b|\|\||\?\?|\.\s*default\s*\(/.test(chain.replace(/\bif\s*\((?:[^()]|\([^()]*\))*\)/g, "")) || (d?.init && FILLS_IN.test(first.code.slice(...d.init)))) return "no";
+  }
   if (!sdk) return "yes";
   // OpenAI's and others' clients fall back to the server's key when none is given, so an empty key has to be refused.
   const refused = path.some((h) => {
