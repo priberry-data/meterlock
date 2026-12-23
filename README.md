@@ -19,7 +19,7 @@ Meterlock has two parts:
 ## The check
 
 ```sh
-npx github:priberry-data/meterlock#v0.1.1 check path/to/your-app
+npx github:priberry-data/meterlock#v0.1.2 check path/to/your-app
 ```
 
 This runs it straight from this repository and needs Git. From a copy of the repository, use `node bin/meterlock.mjs check path/to/your-app`.
@@ -81,7 +81,7 @@ Two lists come after the findings. They never change the exit code, not even wit
 Each finding comes with a fix prompt to paste into your coding agent. Here is the output for the Lovable-style fixture:
 
 ```text
-Meterlock 0.1.1: 1 paid API call found in 3 files (fixtures/lovable-edge)
+Meterlock 0.1.2: 1 paid API call found in 3 files (fixtures/lovable-edge)
 
 CRITICAL  An OpenAI key is written into code that ships to the browser
           src/lib/assistant.ts:5

@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.1.2 (not released yet)
+
+Fewer findings that sound certain and turn out wrong. Each of these now says "not sure" instead:
+
+- **A sign-in check one helper away.** A helper in the same file that calls your sign-in check, or answers 401 itself.
+- **A limit in a helper that keeps its own count**, when the route acts on its answer.
+- **A TanStack server function nothing in the project uses.** It may not be online.
+- **An `examples/` or `docs/` folder beside the app.** A route called /docs or /examples is still checked like any other.
+
+And a call paid with a key the caller sends is now recognised when the key is in the address, is one of two fields, or
+comes through a schema in the same file. It is shown as low.
+
+Checked by hand on 80 fresh TanStack Start apps, one finding each: 37 of 40 open server routes were right, and 31 of 40
+server functions.
+
 ## 0.1.1 (23 December 2026)
 
 - **Four more frameworks.** Open AI routes in TanStack Start, Remix 2 and React Router 7, SvelteKit and Nuxt are now found and

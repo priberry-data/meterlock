@@ -333,7 +333,7 @@ test("CLI exit codes: 1 at or above --fail-on, 0 below, not-sure only with --str
   assert.equal(run(["check", "fixtures/does-not-exist"]).status, 2);
   assert.equal(run(["check", "--fail-on", "sometimes"]).status, 2);
   assert.equal(run(["frobnicate"]).status, 2);
-  assert.equal(run(["--version"]).stdout.trim(), "0.1.1");
+  assert.equal(run(["--version"]).stdout.trim(), "0.1.2");
 });
 
 test("SARIF is 2.1.0 with one result per finding and the fix prompt attached", () => {
@@ -354,7 +354,7 @@ test("SARIF is 2.1.0 with one result per finding and the fix prompt attached", (
 
 test("terminal output on the Lovable fixture starts with the critical findings and a fix prompt", () => {
   const r = run(["check", "fixtures/lovable-edge"]);
-  assert.match(r.stdout, /^Meterlock 0\.1\.1: 1 paid API call found in 3 files/);
+  assert.match(r.stdout, /^Meterlock 0\.1\.2: 1 paid API call found in 3 files/);
   assert.match(r.stdout, /CRITICAL  An open proxy to your OpenAI key with no limit/);
   assert.match(r.stdout, /Fix: paste this into your coding agent:/);
   assert.match(r.stdout, /the Meterlock middleware if this project has a copy/);
