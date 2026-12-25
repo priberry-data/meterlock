@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.2 (not released yet)
+## 0.1.2 (25 December 2026)
 
 Fewer findings that sound certain and turn out wrong. Each of these now says "not sure" instead:
 
