@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.3
+
+- **The fix prompt asks who calls the function first.** It always said to require a sign-in, which breaks a public chat, a webhook
+  or a scheduled job. Each now gets the check that fits it.
+- **A key in the browser:** make the new key and put it on the server, then revoke the old one the same day. Before, the prompt
+  moved the leaked key to the server and spoke of replacing it last.
+
 ## 0.1.2 (25 December 2026)
 
 Fewer findings that sound certain and turn out wrong. Each of these now says "not sure" instead:

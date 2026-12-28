@@ -175,7 +175,7 @@ export function browserKeys({ project, names, files, isClient, lineAt, shown, is
       : k.id === "key-name-public" ? `A paid API key is named so it ships to the browser (${k.what})`
       : k.id === "ai-sdk-in-browser" ? "An AI SDK is set to run in the browser with your key"
       : `${cap(k.what)} is written into the code`;
-    const prompt = `${k.file} line ${k.line} has ${k.what}${k.id === "key-in-code" ? " written into this file" : " where the browser can read it"}. Don't show me the value.${k.note ? ` First check this: ${k.note}` : ""} Move the key into a server-side secret, make every call that needs it from a server route or edge function that checks the user is signed in and has a limit, and remove it from this file. Then remind me to revoke the old key in the provider's dashboard and make a new one.`;
+    const prompt = `${k.file} line ${k.line} has ${k.what}${k.id === "key-in-code" ? " written into this file" : " where the browser can read it"}. Don't show me the value.${k.note ? ` First check this: ${k.note}` : ""} Before you start, tell me to make a new key in the provider's dashboard, put it in a server-side secret, and revoke the old one the same day: anyone may already have a copy. Then make every call that needs it from a server route or edge function that reads the new key and has a limit, and remove the old key from this file. That route must check the user is signed in, or, if visitors use it without signing in, limit each address and the whole app per day.`;
     return { rule: k.id, severity: k.severity, sure: k.sure, title: (k.sure ? "" : "Not sure: ") + title, key, prompt };
   });
 }
