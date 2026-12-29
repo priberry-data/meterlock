@@ -349,3 +349,15 @@ test("the middleware has no imports outside its own folder and no node: imports"
     assert.equal(path.extname(f), ".mjs");
   }
 });
+
+test("supabaseStore: a new-style secret key goes in the apikey header only; a publishable one is refused", async () => {
+  const key = ["sb", "secret", "fakefakefakefakefakefa_12345678"].join("_");
+  const sb = await fakeSupabase({ key });
+  try {
+    const { passed } = await raceBudget(supabaseStore({ url: sb.url, serviceKey: key }));
+    assert.ok(passed > 0);
+  } finally {
+    await sb.close();
+  }
+  assert.throws(() => supabaseStore({ url: "https://abc.supabase.co", serviceKey: key.replace("secret", "publishable") }), /publishable/);
+});

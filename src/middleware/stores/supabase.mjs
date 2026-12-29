@@ -5,11 +5,14 @@
 export function supabaseStore({ url, serviceKey, fetchFn = globalThis.fetch } = {}) {
   if (typeof url !== "string" || !/^https?:\/\//.test(url)) throw new Error("meterlock: supabaseStore needs the project url");
   if (typeof serviceKey !== "string" || !serviceKey) throw new Error("meterlock: supabaseStore needs a server-side secret key");
+  if (/^sb_publishable_/.test(serviceKey)) throw new Error("meterlock: supabaseStore needs a secret key (sb_secret_…), not the publishable one");
+  // The newer sb_secret_ keys aren't JWTs: they go in the apikey header only.
+  const auth = serviceKey.startsWith("sb_") ? {} : { authorization: `Bearer ${serviceKey}` };
   const base = url.replace(/\/+$/, "");
   async function rpc(name, args) {
     const r = await fetchFn(`${base}/rest/v1/rpc/${name}`, {
       method: "POST",
-      headers: { apikey: serviceKey, authorization: `Bearer ${serviceKey}`, "content-type": "application/json" },
+      headers: { apikey: serviceKey, ...auth, "content-type": "application/json" },
       body: JSON.stringify(args),
     });
     if (!r.ok) throw new Error(`Supabase answered ${r.status}`);

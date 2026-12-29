@@ -364,7 +364,18 @@ const SB_MODES = ["none", "publishable", "user", "secret"];
 function sbMode(s, arg) {
   if (!arg) return null;
   const [a, b] = unwrap(s, arg);
-  const bare = s.bare.slice(a, b).trim(), text = s.code.slice(a, b).trim();
+  // Settings inside a setting (cors: { … }) say nothing about sign-in: blank them out.
+  let depth = 0, bare = "", text = "";
+  for (let i = a; i < b; i++) {
+    const c = s.bare[i];
+    if (c === "}" || c === ")") depth--;
+    const inside = depth > 1 || (depth === 1 && (c === "}" || c === ")"));
+    if (c === "{" || c === "(") depth++;
+    bare += inside || depth > 1 ? " " : c;
+    text += inside || depth > 1 ? " " : s.code[i];
+  }
+  bare = bare.trim();
+  text = text.trim();
   // Settings kept in a variable, or added from somewhere else, could say anything.
   if (!/^\{[^]*\}$/.test(bare) || /\.\.\.|[{,]\s*\[/.test(bare)) return null;
   if (!/(?<![\w$.])["']?(?:auth|allow)["']?\s*[:,}]/.test(text)) return "user"; // the package's own default

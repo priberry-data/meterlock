@@ -50,7 +50,7 @@ export async function fakeSupabase({ key = "test-service-key", mode = { value: "
   const srv = await listen(async (req, res) => {
     const body = await readJson(req);
     if (mode.value === "hang") return;
-    if (req.headers.apikey !== key || req.headers.authorization !== `Bearer ${key}`) { res.writeHead(401).end("{}"); return; }
+    if (req.headers.apikey !== key || req.headers.authorization !== (key.startsWith("sb_") ? undefined : `Bearer ${key}`)) { res.writeHead(401).end("{}"); return; }
     if (mode.value === "error") { res.writeHead(503).end("{}"); return; }
     let out;
     if (req.url === "/rest/v1/rpc/meterlock_reserve") {

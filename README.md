@@ -170,7 +170,7 @@ import { createClient } from "jsr:@supabase/supabase-js@2";
 import { createGuard, supabaseStore } from "../_shared/meterlock/index.mjs";
 
 const guard = createGuard({
-  store: supabaseStore({ url: Deno.env.get("SUPABASE_URL")!, serviceKey: Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")! }),
+  store: supabaseStore({ url: Deno.env.get("SUPABASE_URL")!, serviceKey: JSON.parse(Deno.env.get("SUPABASE_SECRET_KEYS")!)["default"] }),
   platform: "supabase",
   models: ["gpt-4o-mini"],
   budget: { perUserDaily: 50_000, totalDaily: 1_000_000 },

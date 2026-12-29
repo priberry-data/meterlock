@@ -20,13 +20,13 @@ const open = (code) => { const { signIn, f } = ask(code); assert.equal(signIn, "
 const unsure = (code) => { const { signIn, f } = ask(code); assert.equal(signIn, "unsure", code); assert.equal(f.sure, false); };
 
 for (const [name, style] of Object.entries({ fetchStyle, serveStyle, byName })) test(`withSupabase, ${name}: a signed-in mode is sign-in, an open one isn't`, () => {
-  for (const cfg of ['{ auth: "user" }', "{ auth: 'user', cors: true }", '{ auth: ["user", "secret"] }', '{ allow: "user" }', "{}", "{ cors: true }"]) {
+  for (const cfg of ['{ auth: "user" }', "{ auth: 'user', cors: true }", '{ cors: { headers: { "x-a": "b" } }, auth: "user" }', '{ auth: ["user", "secret"] }', '{ allow: "user" }', "{}", "{ cors: true }"]) {
     const { signIn, f } = ask(style(cfg));
     assert.equal(signIn, "yes", cfg);
     assert.equal(f.rule, "signed-in-open-proxy");
   }
-  for (const cfg of ['{ auth: "none" }', '{ auth: "publishable" }', '{ auth: "publishable:web" }', '{ auth: ["user", "none"] }', '{ auth: ["user", "publishable:*"] }']) open(style(cfg));
-  for (const cfg of ["{ auth: mode }", "{ auth }", "{ ...settings }", '{ auth: "user", ...settings }', "settings", '{ auth: strict ? "user" : "none" }', '{ auth: ["user", other] }', '{ auth: "members" }', '{ ["auth"]: "none" }']) unsure(style(cfg));
+  for (const cfg of ['{ cors: { auth: "user" }, auth: "none" }', '{ auth: "none" }', '{ auth: "publishable" }', '{ auth: "publishable:web" }', '{ auth: ["user", "none"] }', '{ auth: ["user", "publishable:*"] }']) open(style(cfg));
+  for (const cfg of ['{ auth: pick({ auth: "user" }) }', "{ auth: mode }", "{ auth }", "{ ...settings }", '{ auth: "user", ...settings }', "settings", '{ auth: strict ? "user" : "none" }', '{ auth: ["user", other] }', '{ auth: "members" }', '{ ["auth"]: "none" }']) unsure(style(cfg));
 });
 
 test("withSupabase: the server's own secret key is a job or a function, not a signed-in user", () => {
@@ -62,4 +62,15 @@ test("createSupabaseContext counts when its error ends the request", () => {
 test("a scheduled job guarded by its own secret isn't called a signed-in user either", () => {
   const { f } = ask(`Deno.serve(async (req) => {\n  const want = Deno.env.get("JOB_SECRET");\n  if (!want) return new Response("Off", { status: 500 });\n  if (req.headers.get("x-job") !== want) return new Response("No", { status: 401 });\n  ${AI}\n});\n`);
   assert.equal(f.rule, "server-no-limit");
+});
+
+test("the new secret keys, one JSON value, compared by hand: a server caller; the publishable ones aren't a check", () => {
+  const app = (name, check) => `const keys = JSON.parse(Deno.env.get("${name}")!);\nDeno.serve(async (req) => {\n  ${check}\n  ${AI}\n});\n`;
+  const REFUSE = 'return new Response("No", { status: 401 });';
+  for (const check of [`if (req.headers.get("apikey") !== keys["default"]) ${REFUSE}`, `const sent = req.headers.get("apikey");\n  if (!sent || sent !== keys.default) ${REFUSE}`]) {
+    const { signIn, f } = ask(app("SUPABASE_SECRET_KEYS", check));
+    assert.notEqual(signIn, "no", check);
+    assert.ok(f.rule === "server-no-limit" || !f.sure, `${f.rule} ${f.sure}`);
+    assert.notEqual(ask(app("SUPABASE_PUBLISHABLE_KEYS", check)).signIn, "yes", check);
+  }
 });
