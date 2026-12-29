@@ -8,7 +8,7 @@
 // only reported clear when every answer is a plain yes found in the files it read.
 import { browserKeys } from "./browser-keys.mjs";
 import { IS_AI, LABEL, mayPay, paidCalls } from "./calls.mjs";
-import { AUTHISH, BUDGETISH, BUDGET_KNOWN, LIMITISH, LIMIT_KNOWN, adminOnly, callsIn, denies, envNames, gateIn, limitHop, middlewareItem, saysTooMany, signInHop } from "./guards.mjs";
+import { AUTHISH, BUDGETISH, BUDGET_KNOWN, LIMITISH, LIMIT_KNOWN, adminOnly, callsIn, denies, envNames, gateIn, limitHop, middlewareItem, saysTooMany, signInHop, supabaseWrapper } from "./guards.mjs";
 import { callersKey, passOn, payloadText, readPayload, requestNames } from "./payload.mjs";
 import { Project, esc, resolveLocal } from "./project.mjs";
 import { TAN_FN, frameworkGates, gateCovers } from "./frameworks.mjs";
@@ -179,10 +179,14 @@ function ask({ project, reach, call, file, way, env }) {
   const nextRuns = mw && /^(Next\.js|Server action)/.test(kind) ? nextCovers(mw, kind, routeOf(entry.file)) : "no";
   const signs = ctxs.map(signInHop);
   if (nextRuns !== "no") signs.push({ v: "unsure", note: `${mw.name} runs before this route; this check can't tell whether it checks sign-in here.` });
+  const sdk = supabaseWrapper(project.s(entry.file), project.imports(entry.file), entry.at ?? entry.fn?.start ?? hops[0].to);
+  if (sdk) signs.push(sdk);
   const gates = env.gates(kind, entry.file);
   for (const g of gates) if (g.mayRefuse) signs.push({ v: "unsure", note: `${shown(g.name)} runs before this route: it may check sign-in.` });
   const signIn = answer(signs, "signIn", AUTHISH, "check sign-in");
   const admin = signIn === "yes" && ctxs.some((c, i) => adminOnly(c.s, c.from, c.to, new Set([...hops[i].names.sure, ...hops[i].names.via])));
+  // A caller that must hold the server's own secret is a scheduled job, a webhook or another function, not a user.
+  const server = signs.some((x) => x.v === "yes" && x.server);
   if (admin) notes.push("Only admins get through: a role check stops everyone else.");
   if (kind === "Supabase edge function" && signIn !== "yes") {
     const fn = /supabase\/functions\/([^/]+)\//.exec(entry.file)?.[1];
@@ -234,7 +238,7 @@ function ask({ project, reach, call, file, way, env }) {
   if (own === "yes") notes.push("The caller sends their own key, so this doesn't spend yours.");
   if (own === "unsure") notes.push("The caller can send their own key, but this SDK uses the server's key when none is sent.");
   if (ai && !guarded && !SIZE_LIMIT.test(`${above}\n${regions}\n${text}`)) notes.push("No size limit on the input was seen.");
-  return { answers: { signIn, rateLimit, tokenCap, openProxy, budget, botCheck }, notes, admin, own };
+  return { answers: { signIn, rateLimit, tokenCap, openProxy, budget, botCheck }, notes, admin, server, own };
 }
 
 // Could this turn a request away: it says so itself, a file it uses does, or it names a sign-in helper that wasn't read.
@@ -270,6 +274,7 @@ const SMALL = {
   "callers-own-key": (p) => `Anyone can use this route to call ${p} with their own key`,
   "not-billed": (p) => `Anyone can make this ${p} request; it isn't billed per call`,
   "admin-no-limit": (p) => `Admins can call your ${keyOf(p)} with no limit`,
+  "server-no-limit": (p) => `Only callers with your server's secret can use your ${keyOf(p)}; there is no limit`,
 };
 for (const id of Object.keys(SMALL)) RULE_IDS.push({ id, severity: "low" });
 
@@ -321,6 +326,7 @@ function fixPrompt(e, ruleId) {
   const p = e.providerLabel;
   if (ruleId === "callers-own-key") return `${where} calls ${p} with a key the caller sends. That doesn't spend mine, but check that it never falls back to my key when none is sent, that the key is never logged or stored, and that the route can't be used to test stolen keys in bulk (limit requests per IP). Show me the change and list the files you edited.`;
   if (ruleId === "not-billed") return `${where} makes a ${p} request that isn't billed per call, but it uses my key and anyone may be able to reach it. Check the user is signed in (and an admin, if it changes settings) before anything else, and return 401 if not. Don't show me any key values. Show me the change and list the files you edited.`;
+  if (ruleId === "server-no-limit") return `${where} calls ${p} for callers that send my server's secret: a scheduled job, a webhook or another function. Strangers can't reach it, but a job that loops or a leaked secret could still run up my bill. Add a daily spending cap in total, and limit how often it can run. Don't show me any key values. Also set a monthly spending limit in the provider's dashboard. Show me the change and list the files you edited.`;
   const steps = [];
   if (e.answers.signIn !== "yes") steps.push(`first find everything that calls this and tell me who that is. If only signed-in users do, check the user is signed in before anything else and return 401 if not (verify their token on the server; a public anon key is not a sign-in). If a webhook calls it, verify the sender's signature. If a scheduled job or another function calls it, require a secret only they know, and set it in the caller before the check goes live. If visitors use it without signing in, don't add a sign-in: the limits below, for each address and for the whole app, are what protects my bill`);
   if (e.answers.rateLimit !== "yes") steps.push("limit requests per user and per IP (for example 20 a minute)");
@@ -436,7 +442,7 @@ export function analyze(files, opts = {}) {
       for (const way of ways) {
         const e = way.entry;
         if (isOldCopy(e.file, e.kind) && !project.importers(e.file).some((g) => !isOldCopy(g, reach.kindOf(g)) && !isTestPath(g))) { oldCopies.add(e.file); continue; }
-        const { answers, notes, admin, own } = ask({ project, reach, call, file: n, way, env });
+        const { answers, notes, admin, server, own } = ask({ project, reach, call, file: n, way, env });
         const local = e.file === n;
         const at = local ? call.index : e.at ?? way.hops[0].to;
         const x = { file: e.file, line: lineAt(e.file, at), kind: e.kind, provider: call.provider, providerLabel: LABEL[call.provider] ?? call.provider, via: local ? null : n, answers, notes };
@@ -454,6 +460,7 @@ export function analyze(files, opts = {}) {
         const j = own === "yes" ? small("callers-own-key") : !call.billed ? (answers.signIn === "yes" ? null : small("not-billed", answers.signIn === "no")) : judge(answers);
         let rule = j?.rule ?? null, sure = !!j?.sure && !doubts.length;
         if (rule && admin && call.billed && SEVERITIES.indexOf(rule[1]) < SEVERITIES.indexOf("low")) rule = small("admin-no-limit").rule;
+        if (rule && server && call.billed && SEVERITIES.indexOf(rule[1]) < SEVERITIES.indexOf("low")) rule = small("server-no-limit").rule;
         // Not billed and signed in, or billed to the caller: nothing here can run up a bill.
         x.status = !rule ? (!call.billed ? "not-billed" : Object.values(answers).includes("unsure") || doubts.length ? "unsure" : "clear") : sure ? "finding" : "unsure";
         const key = `${e.file}:${start}:${call.provider}`;

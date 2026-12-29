@@ -17,6 +17,7 @@ const RULE_TEXT = {
   "callers-own-key": "A public endpoint calls a paid API with the caller's own key",
   "not-billed": "A public endpoint makes a provider request that isn't billed per call",
   "admin-no-limit": "Admins can call a paid API with no limit",
+  "server-no-limit": "Only callers with the server's secret can call a paid API; there is no limit",
   "needs-a-look": "Some limits on a paid API call are in code this check can't see",
   "key-in-browser": "A paid API key is written into browser code",
   "key-name-public": "A paid API key is named so it ships to the browser",

@@ -247,7 +247,7 @@ export function sharedSecret(s, from, to) {
       const refusesUnset = parts.some(missing) || list.some((o) => o !== st && o.always && o.if.start < st.if.start && split(s, o.if.cond, "||").some(missing)) || (/^!==?$/.test(/!==?/.exec(bare)?.[0] ?? "") && /^(?:req|request)\.headers\.get\s*\([^)]*\)\s*!==?\s*[\w$.]+$/.test(text.trim()));
       const fallback = /(?:process\.env\.\w+|Deno\.env\.get\s*\([^)]*\)|env\.[A-Z_]+)\s*(?:\|\||\?\?)\s*["'`]/.test(all);
       const why = ands ? "only under a condition, so it may let callers through" : fallback ? "but the secret has a default written in the code" : !refusesUnset ? `but if ${secrets[0]} isn't set, the comparison may let callers through` : !header ? "but the secret isn't read from a header" : !st.always ? "only in one branch" : null;
-      if (!why) return { v: "yes", note: `Callers must send the server's secret (${secrets[0]}).` };
+      if (!why) return { v: "yes", server: true, note: `Callers must send the server's secret (${secrets[0]}).` };
       best = { v: "unsure", note: `Callers are asked for the server's secret (${secrets[0]}), ${why}.` };
     }
   }
@@ -356,6 +356,38 @@ function mayAskWho(s, f, imports, depth = 0) {
   return null;
 }
 
+// @supabase/server: withSupabase({ auth: "user" }, handler) turns a caller away before the handler runs, and
+// createSupabaseContext(req, { auth }) hands back an error instead. The adapters for Hono and others work differently.
+const SB_SERVER = /@supabase\/server(?:@[^/]*)?$/;
+const SB_MODES = ["none", "publishable", "user", "secret"];
+/** Who the settings let in, as the weakest mode: "none", "publishable", "user", "secret", or null when it can't be read. */
+function sbMode(s, arg) {
+  if (!arg) return null;
+  const [a, b] = unwrap(s, arg);
+  const bare = s.bare.slice(a, b).trim(), text = s.code.slice(a, b).trim();
+  // Settings kept in a variable, or added from somewhere else, could say anything.
+  if (!/^\{[^]*\}$/.test(bare) || /\.\.\.|[{,]\s*\[/.test(bare)) return null;
+  if (!/(?<![\w$.])["']?(?:auth|allow)["']?\s*[:,}]/.test(text)) return "user"; // the package's own default
+  const m = /^\{(?:[^{}]*,)?\s*["']?(?:auth|allow)["']?\s*:\s*(["'][^"']*["']|\[[^\]]*\])\s*[,}]/.exec(text);
+  const words = m && !/[^\s,[\]]/.test(m[1].replace(/(["'])[^"']*\1/g, "")) ? [...m[1].matchAll(/["']([^"']*)["']/g)].map((x) => SB_MODES.indexOf(x[1].replace(/^(publishable|secret):.+$/, "$1"))) : [];
+  return words.length && !words.includes(-1) ? SB_MODES[Math.min(...words)] : null;
+}
+const sbImport = (imports, name, what) => { const v = imports.get(name); return !!v && v.imported === what && SB_SERVER.test(v.spec); };
+/** Sign-in asked for by withSupabase around the handler at index i of a file. Null when it isn't used there. */
+export function supabaseWrapper(s, imports, i) {
+  for (const o of s.around(i)) {
+    if (s.bare[o] !== "(") { if (s.blockKind(o) !== "") return null; continue; }
+    if (!sbImport(imports, s.callee(o), "withSupabase")) continue;
+    const args = s.args(o);
+    const mode = args.length > 1 ? sbMode(s, args[0]) : null;
+    if (mode === "secret") return { v: "yes", server: true, note: "Callers must send your project's secret key (withSupabase)." };
+    if (mode === "user") return { v: "yes" };
+    if (mode) return { v: "no" };
+    return { v: "unsure", note: "withSupabase() checks the caller first, but its auth setting isn't written out here: it may ask for sign-in." };
+  }
+  return null;
+}
+
 /**
  * Sign-in in one hop. ctx: { s, file, from, to, imports, kind, project }. Returns { v, note, at }.
  */
@@ -374,6 +406,13 @@ export function signInHop(ctx) {
     if (s.runsBefore(m.index, to) !== "no") maybe("Sign-in is read, but nothing seen stops the request when it fails.");
   }
   const calls = callsIn(s, from, to);
+  const open = new Set(); // createSupabaseContext() calls that let anyone in
+  for (const c of calls) {
+    if (c.ns || !sbImport(imports, c.name, "createSupabaseContext")) continue;
+    const mode = sbMode(s, s.args(c.open)[1]);
+    if (mode === "none" || mode === "publishable") open.add(c.index);
+    else if (mode && actedOn(s, c.index, to, from, true) === "stop") return { v: "yes", server: mode === "secret" };
+  }
   for (const c of calls) {
     if (c.ns && c.ns !== "this") continue;
     const f = s.functions.find((x) => x.name === c.name && x.how !== "arg");
@@ -394,7 +433,7 @@ export function signInHop(ctx) {
   if (unsure) return unsure;
 
   const spec = (c) => imports.get(c.ns ?? c.name) ?? imports.get(c.name);
-  const imported = calls.filter((c) => imports.has(c.name) || (c.ns && imports.has(c.ns)));
+  const imported = calls.filter((c) => !open.has(c.index)).filter((c) => imports.has(c.name) || (c.ns && imports.has(c.ns)));
   // Any imported function handed the request before the paid call could be the sign-in check, whatever its name.
   const given = imported.filter((c) => /^\s*(?:req|request|event|c|ctx|context|headers\s*\(\s*\)|await\s+headers\s*\(\s*\))\s*[,)]/.test(s.bare.slice(c.open + 1, c.open + 80)));
   const handed = given[0];

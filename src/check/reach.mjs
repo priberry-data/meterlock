@@ -5,6 +5,7 @@ import { REMIX, SVELTE, TAN_FN, TAN_ROUTE, frameworkCall, frameworkExport, frame
 import { esc } from "./project.mjs";
 
 // Bounds on the search, far past real code. A search that stops at one says so (cut), and the answer is "not sure".
+const FETCH_KINDS = ["Cloudflare Worker", "Server route", "Vercel function", "Netlify function", "Supabase edge function"];
 const MAX_HOPS = 12, MAX_WAYS = 400, MAX_STEPS = 5000, MAX_SITES = 1000, MAX_MOUNTS = 50;
 
 export function serverKind(name, code) {
@@ -145,20 +146,36 @@ export class Reach {
     return out;
   }
 
+  // export default { fetch: withSupabase({ auth: "user" }, handler) }: the handler at i, inside one or more wrappers.
+  #defaultFetch(file, s, i, kind) {
+    if (!FETCH_KINDS.includes(kind)) return false;
+    let at = i, wrapped = false;
+    for (const o of s.around(i)) {
+      if (s.bare[o] === "(") { if (!s.callee(o)) return false; at = s.calleeAt; wrapped = true; continue; }
+      if (s.bare[o] !== "{" || !wrapped || !/(?<![\w$.])fetch\s*:\s*$/.test(s.bare.slice(Math.max(0, at - 60), at))) return false;
+      return this.#defaultObject(file, s, o);
+    }
+    return false;
+  }
+  #defaultObject(file, s, o) {
+    const head = s.bare.slice(Math.max(0, o - 200), o);
+    if (/\b(?:export\s+default|module\.exports\s*=)\s*$/.test(head)) return true;
+    const v = /\bconst\s+([\w$]+)\s*(?::[^=]{0,100})?=\s*$/.exec(head);
+    return !!v && this.p.exportedAs(file, v[1]).includes("default");
+  }
+
   isExportedHandler(file, s, f, kind) {
     if (kind === SVELTE && (f.how === "method" || f.how === "prop")) return /\+page\.server\./.test(file) && svelteAction(s, f);
     if (f.parent && f.how !== "method" && f.how !== "prop") return kind === "Server action" && /^\{\s*["']use server["']/.test(s.code.slice(f.bodyStart, f.bodyStart + 60));
     const inDefaultObject = () => {
       for (const o of s.around(f.start)) {
         if (s.bare[o] !== "{") return false;
-        const head = s.bare.slice(Math.max(0, o - 200), o);
-        if (/\b(?:export\s+default|module\.exports\s*=)\s*$/.test(head)) return true;
-        const v = /\bconst\s+([\w$]+)\s*(?::[^=]{0,100})?=\s*$/.exec(head);
-        return !!v && this.p.exportedAs(file, v[1]).includes("default");
+        return this.#defaultObject(file, s, o);
       }
       return false;
     };
-    if (f.how === "method" || f.how === "prop") return ["Cloudflare Worker", "Server route", "Vercel function", "Netlify function", "Supabase edge function"].includes(kind) && f.name === "fetch" && inDefaultObject();
+    if (f.how === "method" || f.how === "prop") return FETCH_KINDS.includes(kind) && f.name === "fetch" && inDefaultObject();
+    if (f.how === "arg" && this.#defaultFetch(file, s, f.start, kind)) return true;
     const names = f.isDefault ? ["default"] : f.exportedAs ? [f.exportedAs] : f.name ? this.p.exportedAs(file, f.name) : [];
     if (kind === "Next.js route handler") return names.some((n) => HTTP_METHODS.test(n));
     if (kind === "Next.js API route") return names.includes("default");
@@ -241,7 +258,7 @@ export class Reach {
           const kind = !this.isClient(site.file) && this.kindOf(site.file);
           const stmt = t.bare.slice(Math.max(0, t.bare.lastIndexOf("\n", site.index), t.bare.lastIndexOf(";", site.index)), site.index);
           const m = /\bexport\s+(?:default|const\s+([\w$]+)\s*(?::[^=]{0,80})?=)|\bmodule\.exports\s*=|\bexports\.([\w$]+)\s*=/.exec(stmt);
-          if (kind && m && FILE_ROUTED.test(kind) && this.#routedName(kind, m[1] ?? m[2] ?? "default")) { this.count++; out.push({ entry: { file: site.file, fn: f, fnFile: file, reg: null, wrappers: this.#wrappersAround(t, site.index), kind, at: site.index }, hops: [hop] }); }
+          if (kind && ((m && FILE_ROUTED.test(kind) && this.#routedName(kind, m[1] ?? m[2] ?? "default")) || this.#defaultFetch(site.file, t, site.index, kind))) { this.count++; out.push({ entry: { file: site.file, fn: f, fnFile: file, reg: null, wrappers: this.#wrappersAround(t, site.index), kind, at: site.index }, hops: [hop] }); }
           else if (kind) this.complete = false;
           continue;
         }
