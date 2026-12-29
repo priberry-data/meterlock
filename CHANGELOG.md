@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.4
+
+- **Fixed: a function protected by Supabase's own sign-in wrapper was called an open proxy, critical.** `withSupabase` and
+  `createSupabaseContext` from `@supabase/server` now count as the check their settings ask for: `user` and `secret` close the door,
+  `publishable` and `none` leave it open, and settings that aren't written out in place are "not sure".
+- **A call only your own server can make is now low, and no longer called "any signed-in user".** That is a scheduled job, a webhook or another
+  function that must send a secret.
+- **The Supabase store works with the new keys.** `sb_secret_` keys go in the `apikey` header only, as Supabase asks. A publishable key is refused.
+
 ## 0.1.3
 
 - **The fix prompt asks who calls the function first.** It always said to require a sign-in, which breaks a public chat, a webhook
